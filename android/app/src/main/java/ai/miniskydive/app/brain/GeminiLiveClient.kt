@@ -76,14 +76,14 @@ class GeminiLiveClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                handleServerText(text)
+                handleServerText(webSocket, text)
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
-                handleServerText(bytes.utf8())
+                handleServerText(webSocket, bytes.utf8())
             }
 
-            fun handleServerText(text: String) {
+            fun handleServerText(webSocket: WebSocket, text: String) {
                 val json = try {
                     JSONObject(text)
                 } catch (_: Exception) {
