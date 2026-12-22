@@ -466,7 +466,7 @@ class MainActivity : AppCompatActivity() {
         if (shizukuAutoEnableInFlight) return
         shizukuAutoEnableInFlight = true
         val component = ComponentName(this, MiniSkydiveAccessibilityService::class.java).flattenToString()
-        Thread(name = "shizuku-enable-a11y") {
+        Thread({
             val ok = ShizukuShell.enableAccessibilityService(component)
             runOnUiThread {
                 shizukuAutoEnableInFlight = false
@@ -479,7 +479,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Shizuku เปิด Accessibility อัตโนมัติไม่สำเร็จ กรุณาเปิดใน Settings", Toast.LENGTH_LONG).show()
                 }
             }
-        }.start()
+        }, "shizuku-enable-a11y").start()
     }
 
     private fun isAccessibilityEnabled(): Boolean {
