@@ -8,6 +8,7 @@ import ai.miniskydive.app.brain.BrainState
 import ai.miniskydive.app.brain.ConversationMemory
 import ai.miniskydive.app.brain.CoordinateMapper
 import ai.miniskydive.app.brain.ExecutorBridge
+import ai.miniskydive.app.brain.GeminiLiveClient
 import ai.miniskydive.app.brain.LineActionParser
 import ai.miniskydive.app.brain.LlmTransport
 import ai.miniskydive.app.brain.OpenAICompatibleClient
@@ -21,6 +22,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -494,5 +496,93 @@ class SkydiveMobileBrainTest {
         // After shutdown, no new utterance can launch tasks
         brain.shutdown()
         assertEquals(null, brain.onUserUtterance("打开淘宝"))
+    }
+
+    @Test
+    fun testConversationMemoryDefaultsAndTokenBudgetCompaction() {
+        assertEquals(50_000, ConversationMemory.DEFAULT_MAX_CONTEXT_TOKENS)
+        val defaultMem = ConversationMemory()
+        assertEquals(50_000, defaultMem.maxContextTokens())
+        assertTrue(defaultMem.estimatedTokens() > 0)
+
+        val mem = ConversationMemory(
+            maxTurnsBeforeCompaction = 1000,
+            keepRecentImages = 2,
+            maxContextTokens = 4000,
+            reserveOutputTokens = 200,
+        )
+        for (i in 1..6) {
+            val snap = ScreenSnapshot(
+                jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), i.toByte(), 0xFF.toByte(), 0xD9.toByte()),
+                width = 576,
+                height = 1280,
+                physWidth = 1080,
+                physHeight = 2400,
+                seq = i,
+            )
+            mem.appendUser("A".repeat(2500) + " step $i", snap)
+            mem.appendAssistant("B".repeat(1500))
+        }
+        assertTrue("Token budget must trigger compaction even below the turn-count limit", mem.archivedCount() > 0)
+        assertTrue("Estimated prompt tokens should stay inside the configured budget", mem.estimatedTokens() <= 4000)
+        val msgs = mem.buildOpenAIMessages()
+        assertTrue(msgs.toString().contains("[ARCHIVED PHONE MEMORY SUMMARY]"))
+    }
+
+    @Test
+    fun testGeminiLiveSetupAndContentConversion() {
+        val client = GeminiLiveClient()
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "sys prompt"))
+            .put(
+                JSONObject().put("role", "user").put(
+                    "content",
+                    JSONArray()
+                        .put(JSONObject().put("type", "text").put("text", "hello"))
+                        .put(
+                            JSONObject().put("type", "image_url").put(
+                                "image_url",
+                                JSONObject().put("url", "data:image/jpeg;base64,QUJD")
+                            )
+                        )
+                )
+            )
+            .put(JSONObject().put("role", "assistant").put("content", "click 1 2"))
+            .put(JSONObject().put("role", "user").put("content", "again"))
+            .put(JSONObject().put("role", "user").put("content", "merged"))
+
+        val setup = client.buildSetup("gemini-2.0-flash-live-001", messages).getJSONObject("setup")
+        assertEquals("models/gemini-2.0-flash-live-001", setup.getString("model"))
+        assertTrue(setup.has("contextWindowCompression"))
+        assertTrue(setup.has("sessionResumption"))
+        assertEquals(
+            "sys prompt",
+            setup.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        )
+        assertEquals(
+            "TEXT",
+            setup.getJSONObject("generationConfig").getJSONArray("responseModalities").getString(0)
+        )
+
+        val turns = client.buildClientContent(messages).getJSONObject("clientContent").getJSONArray("turns")
+        // user, model, and merged user+user -> 3 alternating turns
+        assertEquals(3, turns.length())
+        assertEquals("user", turns.getJSONObject(0).getString("role"))
+        val parts = turns.getJSONObject(0).getJSONArray("parts")
+        assertEquals("hello", parts.getJSONObject(0).getString("text"))
+        val inline = parts.getJSONObject(1).getJSONObject("inlineData")
+        assertEquals("image/jpeg", inline.getString("mimeType"))
+        assertEquals("QUJD", inline.getString("data"))
+        assertEquals("model", turns.getJSONObject(1).getString("role"))
+        assertEquals("user", turns.getJSONObject(2).getString("role"))
+        assertEquals(2, turns.getJSONObject(2).getJSONArray("parts").length())
+    }
+
+    @Test
+    fun testLlmModeNormalization() {
+        assertEquals("gemini_live", AppPreferences.normalizeLlmMode("gemini_live"))
+        assertEquals("gemini_live", AppPreferences.normalizeLlmMode(" Gemini_Live "))
+        assertEquals("openai", AppPreferences.normalizeLlmMode("openai"))
+        assertEquals("openai", AppPreferences.normalizeLlmMode(null))
     }
 }

@@ -1,0 +1,73 @@
+name: Android Gemini Live Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - gemini-live
+    paths:
+      - "android/**"
+      - ".github/workflows/android-gemini-build.yml"
+
+concurrency:
+  group: android-gemini-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android Build, Tests & Debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Ensure Android SDK platform 34 & build-tools
+        run: |
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
+          fi
+          yes | "$SDKMGR" --licenses >/dev/null || true
+          "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" >/dev/null
+
+      - name: Cache sherpa-onnx Android AAR
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/sherpa-onnx-aar
+          key: sherpa-onnx-aar-v2.0.4
+
+      - name: Stage sherpa-onnx AAR
+        run: |
+          mkdir -p ~/.cache/sherpa-onnx-aar android/app/libs
+          AAR_CACHE=~/.cache/sherpa-onnx-aar/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
+          if [ ! -s "$AAR_CACHE" ]; then
+            curl -fL --retry 4 -o "$AAR_CACHE" \
+              "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
+          fi
+          cp "$AAR_CACHE" android/app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Compile, test & assemble debug APK
+        working-directory: android
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: miniskydive-gemini-live-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

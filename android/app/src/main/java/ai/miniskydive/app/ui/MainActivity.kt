@@ -5,6 +5,7 @@ import ai.miniskydive.app.brain.AgentSettings
 import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.service.FloatingCompanionService
 import ai.miniskydive.app.service.MiniSkydiveAccessibilityService
+import ai.miniskydive.app.service.ShizukuShell
 import android.Manifest
 import android.content.ComponentName
 import android.content.Context
@@ -20,6 +21,7 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -31,6 +33,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
@@ -39,12 +42,28 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accStatusLabel: TextView
     private lateinit var overlayStatusLabel: TextView
     private lateinit var micStatusLabel: TextView
+    private lateinit var shizukuStatusLabel: TextView
+    private lateinit var shizukuToggle: CheckBox
     private var restrictedTipView: View? = null
     private var headerStopBtn: TextView? = null
 
     private lateinit var llmUrlField: EditText
     private lateinit var llmModelField: EditText
     private lateinit var llmKeyField: EditText
+    private lateinit var llmModeOpenAiRadio: RadioButton
+    private lateinit var llmModeGeminiRadio: RadioButton
+
+    private val shizukuListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode == SHIZUKU_REQUEST_CODE) {
+            refreshPermissionBadges()
+            val ok = grantResult == PackageManager.PERMISSION_GRANTED
+            Toast.makeText(this, if (ok) "Shizuku 已授权" else "Shizuku 授权被拒绝", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    companion object {
+        private const val SHIZUKU_REQUEST_CODE = 2025
+    }
 
     private lateinit var asrLocalRadio: RadioButton
     private lateinit var asrRemoteRadio: RadioButton
@@ -59,11 +78,17 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.parseColor("#0B0F19")
         setContentView(buildRootLayout())
         populateFromPrefs(prefs.load())
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuListener) }
     }
 
     override fun onResume() {
         super.onResume()
         refreshPermissionBadges()
+    }
+
+    override fun onDestroy() {
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuListener) }
+        super.onDestroy()
     }
 
     private fun buildRootLayout(): View {
@@ -157,17 +182,78 @@ class MainActivity : AppCompatActivity() {
                 ActivityCompat.requestPermissions(this, perms.toTypedArray(), 101)
             }
         )
+
+        shizukuStatusLabel = statusTag()
+        permCard.addView(
+            permissionRow("Shizuku 权限（可选）", "通过 Shizuku 执行截屏与触控，需先启动 Shizuku 服务", shizukuStatusLabel, "去授权") {
+                if (!ShizukuShell.isServiceRunning()) {
+                    Toast.makeText(this, "Shizuku 服务未运行：请先通过无线调试/ADB 启动 Shizuku", Toast.LENGTH_LONG).show()
+                } else if (!ShizukuShell.requestPermission(SHIZUKU_REQUEST_CODE)) {
+                    if (ShizukuShell.isAuthorized()) {
+                        Toast.makeText(this, "Shizuku 已授权", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+        shizukuToggle = CheckBox(this).apply {
+            text = "使用 Shizuku 截屏与触控（未授权时自动回退无障碍服务）"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setOnCheckedChangeListener { _, _ -> refreshPermissionBadges() }
+        }
+        permCard.addView(shizukuToggle)
         root.addView(permCard, cardParams())
 
         // 2. Vision LLM Config Card
         val llmCard = sectionCard("模型配置")
+
+        val llmModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
+        llmModeOpenAiRadio = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "OpenAI 兼容 HTTP 视觉接口"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        }
+        llmModeGeminiRadio = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Gemini Live（WebSocket 实时接口）"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        }
+        llmModeGroup.addView(llmModeOpenAiRadio)
+        llmModeGroup.addView(llmModeGeminiRadio)
+        llmCard.addView(llmModeGroup)
+
         llmUrlField = inputBox("https://api.example.com/v1")
         llmModelField = inputBox("输入视觉模型名称")
         llmKeyField = inputBox("sk-...", secret = true)
-
-        llmCard.addView(labeledInputRow("Base URL", llmUrlField))
+        val llmUrlRow = labeledInputRow("Base URL", llmUrlField)
+        llmCard.addView(llmUrlRow)
         llmCard.addView(labeledInputRow("Model", llmModelField))
         llmCard.addView(labeledInputRow("API Key", llmKeyField))
+        llmCard.addView(TextView(this).apply {
+            text = "长期记忆上下文上限 50,000 tokens，超限时自动压缩为历史摘要并保留最近截图。"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, dp(2), 0, dp(4))
+        })
+
+        fun applyLlmModeUi(gemini: Boolean) {
+            llmUrlRow.visibility = if (gemini) View.GONE else View.VISIBLE
+            llmUrlField.hint = if (gemini) "" else "https://api.example.com/v1"
+            llmModelField.hint = if (gemini) "gemini-2.0-flash-live-001" else "输入视觉模型名称"
+        }
+        llmModeGroup.setOnCheckedChangeListener { _, checkedId ->
+            val gemini = checkedId == llmModeGeminiRadio.id
+            val currentModel = AppPreferences.sanitizeAsciiField(llmModelField.text?.toString().orEmpty())
+            if (gemini && (currentModel.isEmpty() || currentModel == "gpt-4o")) {
+                llmModelField.setText("gemini-2.0-flash-live-001")
+            } else if (!gemini && (currentModel.isEmpty() || currentModel == "gemini-2.0-flash-live-001")) {
+                llmModelField.setText("gpt-4o")
+            }
+            applyLlmModeUi(gemini)
+        }
+        applyLlmModeUi(false)
         root.addView(llmCard, cardParams())
 
         // 3. Speech Recognition Card
@@ -231,6 +317,12 @@ class MainActivity : AppCompatActivity() {
         llmUrlField.setText(s.llmBaseUrl)
         llmModelField.setText(s.llmModel)
         llmKeyField.setText(s.llmApiKey)
+        shizukuToggle.isChecked = s.useShizuku
+        if (AppPreferences.normalizeLlmMode(s.llmMode) == "gemini_live") {
+            llmModeGeminiRadio.isChecked = true
+        } else {
+            llmModeOpenAiRadio.isChecked = true
+        }
         asrUrlField.setText(s.asrEndpoint)
         asrModelField.setText(s.asrModel)
         asrKeyField.setText(s.asrApiKey)
@@ -243,15 +335,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun collectSettings(): AgentSettings = AgentSettings(
-        llmBaseUrl = AppPreferences.sanitizeAsciiField(llmUrlField.text?.toString().orEmpty()),
-        llmModel = AppPreferences.sanitizeAsciiField(llmModelField.text?.toString().orEmpty()),
-        llmApiKey = AppPreferences.sanitizeAsciiField(llmKeyField.text?.toString().orEmpty()),
-        asrMode = if (asrRemoteRadio.isChecked) "remote" else "local",
-        asrEndpoint = AppPreferences.sanitizeAsciiField(asrUrlField.text?.toString().orEmpty()),
-        asrModel = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty()),
-        asrApiKey = AppPreferences.sanitizeAsciiField(asrKeyField.text?.toString().orEmpty()),
-    )
+    private fun collectSettings(): AgentSettings {
+        val existing = prefs.load()
+        val gemini = llmModeGeminiRadio.isChecked
+        return AgentSettings(
+            llmBaseUrl = AppPreferences.sanitizeAsciiField(llmUrlField.text?.toString().orEmpty()),
+            llmModel = AppPreferences.sanitizeAsciiField(llmModelField.text?.toString().orEmpty()),
+            llmApiKey = AppPreferences.sanitizeAsciiField(llmKeyField.text?.toString().orEmpty()),
+            asrMode = if (asrRemoteRadio.isChecked) "remote" else "local",
+            asrEndpoint = AppPreferences.sanitizeAsciiField(asrUrlField.text?.toString().orEmpty()),
+            asrModel = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty()),
+            asrApiKey = AppPreferences.sanitizeAsciiField(asrKeyField.text?.toString().orEmpty()),
+            earlyActionOnPartial = existing.earlyActionOnPartial,
+            maxSteps = existing.maxSteps,
+            llmMode = if (gemini) "gemini_live" else "openai",
+            useShizuku = shizukuToggle.isChecked,
+        )
+    }
 
     private fun saveAndLaunchCompanion() {
         val settings = collectSettings()
@@ -262,8 +362,13 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        if (!isAccessibilityEnabled()) {
-            Toast.makeText(this, "已保存配置！请开启「MiniSkydive 无障碍服务」以便控屏", Toast.LENGTH_LONG).show()
+        val shizukuReady = settings.useShizuku && ShizukuShell.isAuthorized()
+        if (!isAccessibilityEnabled() && !shizukuReady) {
+            if (settings.useShizuku) {
+                Toast.makeText(this, "已保存配置！请开启无障碍服务，或在 Shizuku 中授权本应用后重试", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(this, "已保存配置！请开启「MiniSkydive 无障碍服务」以便控屏", Toast.LENGTH_LONG).show()
+            }
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
         }
@@ -271,7 +376,9 @@ class MainActivity : AppCompatActivity() {
         val svcIntent = Intent(this, FloatingCompanionService::class.java)
         ContextCompat.startForegroundService(this, svcIntent)
         headerStopBtn?.visibility = View.VISIBLE
-        Toast.makeText(this, "MiniSkydive 悬浮胶囊已启动！点击胶囊右侧 ✕ 可随时退出", Toast.LENGTH_LONG).show()
+        val modeLabel = if (settings.llmMode == "gemini_live") "Gemini Live" else "OpenAI 兼容"
+        val backendLabel = if (shizukuReady) "Shizuku" else "无障碍"
+        Toast.makeText(this, "MiniSkydive 悬浮胶囊已启动！模型：$modeLabel · 后端：$backendLabel", Toast.LENGTH_LONG).show()
     }
 
     private fun stopCompanionService() {
@@ -295,6 +402,25 @@ class MainActivity : AppCompatActivity() {
         setBadgeState(overlayStatusLabel, Settings.canDrawOverlays(this))
         val micOk = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         setBadgeState(micStatusLabel, micOk)
+        val shizukuRunning = ShizukuShell.isServiceRunning()
+        val shizukuOk = ShizukuShell.isAuthorized()
+        shizukuStatusLabel.text = when {
+            !shizukuRunning -> "未运行"
+            shizukuOk -> "已授权"
+            else -> "未授权"
+        }
+        val shizukuColor = when {
+            shizukuOk -> "#10B981"
+            !shizukuRunning -> "#94A3B8"
+            else -> "#F59E0B"
+        }
+        val shizukuFill = when {
+            shizukuOk -> "#1A10B981"
+            !shizukuRunning -> "#1A94A3B8"
+            else -> "#1AF59E0B"
+        }
+        shizukuStatusLabel.setTextColor(Color.parseColor(shizukuColor))
+        shizukuStatusLabel.background = cardDrawable(shizukuFill, shizukuColor, 12f)
         headerStopBtn?.visibility = if (FloatingCompanionService.isRunningService) View.VISIBLE else View.GONE
     }
 

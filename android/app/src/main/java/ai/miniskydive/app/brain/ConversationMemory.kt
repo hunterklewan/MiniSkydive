@@ -54,7 +54,17 @@ You operate in two modes sharing this conversation memory:
 class ConversationMemory(
     private val maxTurnsBeforeCompaction: Int = 28,
     private val keepRecentImages: Int = 6,
+    private val maxContextTokens: Int = DEFAULT_MAX_CONTEXT_TOKENS,
+    private val reserveOutputTokens: Int = 4096,
+    private val imageTokenEstimate: Int = 900,
 ) {
+    companion object {
+        /** Hard cap for remembered prior context before automatic rolling compression. */
+        const val DEFAULT_MAX_CONTEXT_TOKENS = 50_000
+        private const val MESSAGE_OVERHEAD_TOKENS = 8
+        private const val MAX_ARCHIVED_LINES = 40
+        private const val HISTORICAL_NOTE_TOKENS = 24
+    }
     data class Turn(
         val role: String,
         val text: String,
@@ -95,22 +105,83 @@ class ConversationMemory(
         turns.add(Turn(role = "assistant", text = "Understood — stopped immediately and will wait for new instructions."))
     }
 
-    private fun compactIfNeeded() {
-        if (turns.size <= maxTurnsBeforeCompaction) return
-        val targetKeep = (maxTurnsBeforeCompaction / 2).coerceAtLeast(8)
-        while (turns.size >= targetKeep + 2) {
-            val u = turns.removeAt(0)
-            val a = if (turns.isNotEmpty() && turns[0].role == "assistant") turns.removeAt(0) else null
-            val ts = timeFmt.format(Date(u.tsMs))
-            val uShort = u.text.lineSequence().firstOrNull { !it.startsWith("[MODE:") }?.take(110) ?: u.text.take(110)
-            val aShort = a?.text?.replace("\n", "; ")?.take(110) ?: ""
-            archivedSummaryLines.add("- [$ts] user: $uShort -> agent: $aShort")
-        }
-        if (archivedSummaryLines.size > 40) {
-            val drop = archivedSummaryLines.size - 40
-            repeat(drop) { archivedSummaryLines.removeAt(0) }
+    private fun archiveOldestPair() {
+        if (turns.isEmpty()) return
+        val u = turns.removeAt(0)
+        val a = if (turns.isNotEmpty() && turns[0].role == "assistant") turns.removeAt(0) else null
+        val ts = timeFmt.format(Date(u.tsMs))
+        val uShort = u.text.lineSequence().firstOrNull { !it.startsWith("[MODE:") }?.take(110) ?: u.text.take(110)
+        val aShort = a?.text?.replace("\n", "; ")?.take(110) ?: ""
+        archivedSummaryLines.add("- [$ts] user: $uShort -> agent: $aShort")
+    }
+
+    private fun trimArchivedSummary() {
+        while (archivedSummaryLines.size > MAX_ARCHIVED_LINES) {
+            archivedSummaryLines.removeAt(0)
         }
     }
+
+    private fun compactIfNeeded() {
+        val countOver = turns.size > maxTurnsBeforeCompaction
+        if (!countOver && estimatedTokensLocked() <= maxContextTokens) return
+
+        val targetKeep = (maxTurnsBeforeCompaction / 2).coerceAtLeast(8)
+        if (countOver) {
+            while (turns.size >= targetKeep + 2) {
+                archiveOldestPair()
+            }
+        }
+
+        // Keep enough headroom for the reply and the next screen/image turn. Oldest pairs roll
+        // into the compact summary, never dropping the archived context entirely.
+        val reserve = reserveOutputTokens.coerceIn(0, maxContextTokens / 4)
+        val softLimit = (maxContextTokens - reserve).coerceAtLeast(1)
+        while (turns.size > 2 && estimatedTokensLocked() > softLimit) {
+            archiveOldestPair()
+        }
+        trimArchivedSummary()
+        // Extreme single-turn payloads or a long summary: drop oldest summary lines first.
+        while (archivedSummaryLines.size > 1 && estimatedTokensLocked() > maxContextTokens) {
+            archivedSummaryLines.removeAt(0)
+        }
+        if (archivedSummaryLines.size == 1 && turns.size <= 2 && estimatedTokensLocked() > maxContextTokens) {
+            archivedSummaryLines.clear()
+        }
+    }
+
+    private fun estimateTextTokens(text: String): Int {
+        if (text.isEmpty()) return 0
+        var ascii = 0
+        var nonAscii = 0
+        for (ch in text) {
+            if (ch.code <= 0x7F) ascii++ else nonAscii++
+        }
+        return ((ascii + 3) / 4) + nonAscii
+    }
+
+    private fun estimatedTokensLocked(): Int {
+        var total = estimateTextTokens(MobilePrompts.SYSTEM_PROMPT) + MESSAGE_OVERHEAD_TOKENS
+        if (archivedSummaryLines.isNotEmpty()) {
+            val summary = "[ARCHIVED PHONE MEMORY SUMMARY]\n" + archivedSummaryLines.joinToString("\n")
+            total += estimateTextTokens(summary) + MESSAGE_OVERHEAD_TOKENS * 2
+        }
+        val imageTurnIndices = turns.mapIndexedNotNull { idx, t -> if (t.frame != null) idx else null }
+        val activeImageSet = imageTurnIndices.takeLast(keepRecentImages).toSet()
+        for ((idx, t) in turns.withIndex()) {
+            total += MESSAGE_OVERHEAD_TOKENS + estimateTextTokens(t.text)
+            if (t.frame != null) {
+                total += if (idx in activeImageSet) imageTokenEstimate else HISTORICAL_NOTE_TOKENS
+            }
+        }
+        return total
+    }
+
+    /** Rough prompt token count used for the 50k rolling-context cap. */
+    @Synchronized
+    fun estimatedTokens(): Int = estimatedTokensLocked()
+
+    @Synchronized
+    fun maxContextTokens(): Int = maxContextTokens
 
     @Synchronized
     fun buildOpenAIMessages(): JSONArray {

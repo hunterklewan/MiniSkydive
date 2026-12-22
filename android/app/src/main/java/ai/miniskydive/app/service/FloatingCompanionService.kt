@@ -5,7 +5,7 @@ import ai.miniskydive.app.brain.ActionCommand
 import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.brain.BrainState
 import ai.miniskydive.app.brain.ExecutorBridge
-import ai.miniskydive.app.brain.OpenAICompatibleClient
+import ai.miniskydive.app.brain.RoutingLlmTransport
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
 import ai.miniskydive.app.ui.InkOverlayView
@@ -39,6 +39,9 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 class FloatingCompanionService : Service(), ExecutorBridge {
@@ -46,7 +49,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private lateinit var prefs: AppPreferences
     private lateinit var windowManager: WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val transport = OpenAICompatibleClient()
+    private val transport = RoutingLlmTransport()
     private lateinit var brain: SkydiveMobileBrain
     private lateinit var voiceController: VoiceInputController
 
@@ -523,11 +526,29 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     // MARK: - ExecutorBridge
 
     override suspend fun captureScreen(): ScreenSnapshot? {
+        if (prefs.load().useShizuku && ShizukuShell.isAuthorized()) {
+            MiniSkydiveAccessibilityService.overlayVisibilityHook?.invoke(false)
+            try {
+                delay(28L)
+                val snap = withContext(Dispatchers.IO) { ShizukuShell.captureScreenSnapshot() }
+                if (snap != null) return snap
+            } finally {
+                MiniSkydiveAccessibilityService.overlayVisibilityHook?.invoke(true)
+            }
+        }
         val svc = MiniSkydiveAccessibilityService.activeInstance ?: return null
         return svc.captureScreenSnapshot()
     }
 
     override suspend fun executeAction(cmd: ActionCommand, snapshot: ScreenSnapshot?): Boolean {
+        if (prefs.load().useShizuku && ShizukuShell.isAuthorized()) {
+            val ok = withContext(Dispatchers.IO) {
+                ShizukuShell.executeAction(cmd, snapshot) { px, py ->
+                    mainHandler.post { inkView?.showTouchRipple(px, py) }
+                }
+            }
+            if (ok) return true
+        }
         val svc = MiniSkydiveAccessibilityService.activeInstance ?: return false
         return svc.performCommand(cmd, snapshot) { px, py ->
             inkView?.showTouchRipple(px, py)

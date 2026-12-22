@@ -180,7 +180,14 @@ class SkydiveMobileBrain(
 
     private suspend fun runClosedLoop(goal: String, myGen: Long) {
         val settings = settingsProvider()
-        if (settings.llmBaseUrl.isBlank()) {
+        val geminiLive = AppPreferences.normalizeLlmMode(settings.llmMode) == "gemini_live"
+        if (geminiLive) {
+            if (AppPreferences.sanitizeAsciiField(settings.llmApiKey).isBlank()) {
+                bridge.onAssistantSay("请先在 MiniSkydive 设置中填写 Gemini Live 的 API Key 与模型名称")
+                bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "未配置 Gemini Live")
+                return
+            }
+        } else if (settings.llmBaseUrl.isBlank()) {
             bridge.onAssistantSay("请先在 MiniSkydive 设置中填写模型 Base URL 与 API Key")
             bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "未配置模型")
             return
@@ -201,8 +208,8 @@ class SkydiveMobileBrain(
             val rawSnap = bridge.captureScreen()
             if (runGeneration.get() != myGen || isShutdown.get()) return
             if (rawSnap == null) {
-                bridge.onAssistantSay("无法截取当前屏幕，请先开启 MiniSkydive 无障碍控屏服务")
-                bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "需要无障碍权限")
+                bridge.onAssistantSay("无法截取当前屏幕，请先开启 MiniSkydive 无障碍控屏服务或授权 Shizuku")
+                bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "需要截屏权限")
                 return
             }
 

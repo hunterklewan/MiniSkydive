@@ -1,0 +1,301 @@
+package ai.miniskydive.app.brain
+
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Google Gemini Live (BidiGenerateContent) transport over a single WebSocket turn.
+ *
+ * The conversation is fed as standard Chat Completions style messages built by ConversationMemory,
+ * converted into Gemini `contents` (text + inlineData images). Server-side context window
+ * compression and session resumption are enabled in the setup frame; the client-side 50k token
+ * rolling memory lives in ConversationMemory.
+ */
+class GeminiLiveClient(
+    private val httpClient: OkHttpClient = OpenAICompatibleClient.defaultHttpClient(),
+) : LlmTransport {
+
+    private val activeSocket = AtomicReference<WebSocket?>(null)
+    private val activeResult = AtomicReference<CompletableFuture<String>?>(null)
+
+    override fun cancelActiveCall() {
+        activeResult.getAndSet(null)?.completeExceptionally(IOException("Cancelled"))
+        activeSocket.getAndSet(null)?.close(1000, "cancelled")
+    }
+
+    override fun streamFastAction(
+        settings: AgentSettings,
+        messages: JSONArray,
+        onTokenChunk: (String) -> Unit,
+    ): String = runTurn(settings, messages, onTokenChunk)
+
+    override fun reflectLowThinking(
+        settings: AgentSettings,
+        messages: JSONArray,
+    ): ReflectionDecision {
+        val raw = runTurn(settings, messages) {}
+        return OpenAICompatibleClient.parseReflectionJson(raw)
+    }
+
+    override fun transcribeWav(
+        settings: AgentSettings,
+        pcm16le: ByteArray,
+        sampleRate: Int,
+    ): String = OpenAICompatibleClient(httpClient).transcribeWav(settings, pcm16le, sampleRate)
+
+    private fun runTurn(
+        settings: AgentSettings,
+        messages: JSONArray,
+        onTokenChunk: (String) -> Unit,
+    ): String {
+        val key = AppPreferences.sanitizeAsciiField(settings.llmApiKey)
+        if (key.isBlank()) throw IOException("Gemini Live requires an API Key")
+        val model = AppPreferences.sanitizeAsciiField(settings.llmModel)
+            .ifBlank { DEFAULT_MODEL }
+            .removePrefix("models/")
+        val setup = buildSetup(model, messages)
+        val content = buildClientContent(messages)
+        val future = CompletableFuture<String>()
+        activeResult.set(future)
+        val buffer = StringBuilder()
+        val sentContent = AtomicBoolean(false)
+
+        val listener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(setup.toString())
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                handleServerText(text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
+                handleServerText(bytes.utf8())
+            }
+
+            fun handleServerText(text: String) {
+                val json = try {
+                    JSONObject(text)
+                } catch (_: Exception) {
+                    return
+                }
+                if (json.has("setupComplete")) {
+                    if (sentContent.compareAndSet(false, true)) {
+                        webSocket.send(content.toString())
+                    }
+                    return
+                }
+                if (json.has("error") && !json.isNull("error")) {
+                    val err = json.optJSONObject("error")
+                    val msg = err?.optString("message").orEmpty().ifBlank { json.optString("error") }
+                    completeError(future, IOException("Gemini Live error: $msg"))
+                    return
+                }
+                val server = json.optJSONObject("serverContent") ?: return
+                val parts = server.optJSONObject("modelTurn")?.optJSONArray("parts")
+                if (parts != null) {
+                    for (i in 0 until parts.length()) {
+                        val piece = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+                        if (piece.isNotEmpty()) {
+                            buffer.append(piece)
+                            onTokenChunk(piece)
+                        }
+                    }
+                }
+                if (server.optBoolean("turnComplete", false)) {
+                    future.complete(buffer.toString())
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                if (!future.isDone) {
+                    if (buffer.isNotEmpty()) future.complete(buffer.toString())
+                    else completeError(future, IOException("Gemini Live closed: ${reason.ifBlank { "code $code" }}"))
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (!future.isDone) {
+                    if (buffer.isNotEmpty()) future.complete(buffer.toString())
+                    else completeError(future, IOException("Gemini Live closed: ${reason.ifBlank { "code $code" }}"))
+                }
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val detail = response?.let { " (HTTP ${it.code})" }.orEmpty()
+                completeError(future, IOException("Gemini Live connection failed$detail: ${t.message ?: t.javaClass.simpleName}"))
+            }
+        }
+
+        val client = httpClient.newBuilder()
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+        val url = "$WS_ENDPOINT?key=$key"
+        val socket = client.newWebSocket(Request.Builder().url(url).build(), listener)
+        activeSocket.set(socket)
+        if (future.isDone) socket.cancel()
+
+        return try {
+            future.get(RESPONSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            socket.cancel()
+            throw IOException("Gemini Live timed out after ${RESPONSE_TIMEOUT_SECONDS}s")
+        } catch (e: java.util.concurrent.ExecutionException) {
+            val cause = e.cause
+            throw if (cause is IOException) cause else IOException(cause?.message ?: "Gemini Live failed")
+        } catch (e: InterruptedException) {
+            socket.cancel()
+            Thread.currentThread().interrupt()
+            throw IOException("Gemini Live interrupted")
+        } finally {
+            activeSocket.compareAndSet(socket, null)
+            activeResult.compareAndSet(future, null)
+            socket.close(1000, "done")
+        }
+    }
+
+    private fun completeError(future: CompletableFuture<String>, e: IOException) {
+        if (!future.isDone) future.completeExceptionally(e)
+    }
+
+    internal fun buildSetup(model: String, messages: JSONArray): JSONObject {
+        val setup = JSONObject()
+            .put("model", "models/$model")
+            .put("generationConfig", JSONObject()
+                .put("responseModalities", JSONArray().put("TEXT"))
+                .put("temperature", 0.2))
+            .put("contextWindowCompression", JSONObject()
+                .put("slidingWindow", JSONObject()))
+            .put("sessionResumption", JSONObject())
+
+        val system = systemInstruction(messages)
+        if (system.isNotBlank()) {
+            setup.put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+        }
+        return JSONObject().put("setup", setup)
+    }
+
+    internal fun buildClientContent(messages: JSONArray): JSONObject {
+        val turns = contents(messages)
+        return JSONObject().put("clientContent", JSONObject()
+            .put("turns", turns)
+            .put("turnComplete", true))
+    }
+
+    private fun systemInstruction(messages: JSONArray): String {
+        val out = StringBuilder()
+        for (i in 0 until messages.length()) {
+            val m = messages.optJSONObject(i) ?: continue
+            if (m.optString("role") != "system") continue
+            when (val content = m.opt("content")) {
+                is String -> out.append(content)
+                is JSONArray -> {
+                    for (j in 0 until content.length()) {
+                        val t = content.optJSONObject(j)?.optString("text", "").orEmpty()
+                        if (t.isNotEmpty()) out.append(t)
+                    }
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    internal fun contents(messages: JSONArray): JSONArray {
+        val out = JSONArray()
+        var lastRole = ""
+        var lastParts: JSONArray? = null
+        for (i in 0 until messages.length()) {
+            val m = messages.optJSONObject(i) ?: continue
+            val role = m.optString("role")
+            if (role == "system") continue
+            val parts = JSONArray()
+            when (val content = m.opt("content")) {
+                is String -> parts.put(JSONObject().put("text", content))
+                is JSONArray -> {
+                    for (j in 0 until content.length()) {
+                        val p = content.optJSONObject(j) ?: continue
+                        when (p.optString("type")) {
+                            "text" -> parts.put(JSONObject().put("text", p.optString("text", "")))
+                            "image_url" -> {
+                                val url = p.optJSONObject("image_url")?.optString("url", "").orEmpty()
+                                val inline = dataUrlToInlineData(url) ?: continue
+                                parts.put(JSONObject().put("inlineData", inline))
+                            }
+                        }
+                    }
+                }
+            }
+            if (parts.length() == 0) continue
+            val geminiRole = if (role == "assistant") "model" else "user"
+            // Gemini Live requires alternating roles strictly enough that merging adjacent
+            // same-role messages is safer than sending consecutive user/model contents.
+            if (geminiRole == lastRole && lastParts != null) {
+                for (k in 0 until parts.length()) lastParts.put(parts.get(k))
+            } else {
+                lastParts = parts
+                lastRole = geminiRole
+                out.put(JSONObject().put("role", geminiRole).put("parts", parts))
+            }
+        }
+        return out
+    }
+
+    private fun dataUrlToInlineData(url: String): JSONObject? {
+        val marker = "base64,"
+        val idx = url.indexOf(marker)
+        if (!url.startsWith("data:") || idx < 0) return null
+        val mime = url.substringAfter("data:").substringBefore(";").ifBlank { "image/jpeg" }
+        val data = url.substring(idx + marker.length)
+        if (data.isEmpty()) return null
+        return JSONObject().put("mimeType", mime).put("data", data)
+    }
+
+    companion object {
+        const val DEFAULT_MODEL = "gemini-2.0-flash-live-001"
+        const val WS_ENDPOINT =
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        private const val RESPONSE_TIMEOUT_SECONDS = 65L
+    }
+}
+
+/** Routes each turn to Gemini Live or the OpenAI-compatible HTTP client based on AgentSettings.llmMode. */
+class RoutingLlmTransport(
+    private val openAi: OpenAICompatibleClient = OpenAICompatibleClient(),
+    private val gemini: GeminiLiveClient = GeminiLiveClient(),
+) : LlmTransport {
+    private fun target(settings: AgentSettings): LlmTransport =
+        if (AppPreferences.normalizeLlmMode(settings.llmMode) == "gemini_live") gemini else openAi
+
+    override fun streamFastAction(
+        settings: AgentSettings,
+        messages: JSONArray,
+        onTokenChunk: (String) -> Unit,
+    ): String = target(settings).streamFastAction(settings, messages, onTokenChunk)
+
+    override fun reflectLowThinking(
+        settings: AgentSettings,
+        messages: JSONArray,
+    ): ReflectionDecision = target(settings).reflectLowThinking(settings, messages)
+
+    override fun transcribeWav(
+        settings: AgentSettings,
+        pcm16le: ByteArray,
+        sampleRate: Int,
+    ): String = target(settings).transcribeWav(settings, pcm16le, sampleRate)
+
+    override fun cancelActiveCall() {
+        openAi.cancelActiveCall()
+        gemini.cancelActiveCall()
+    }
+}

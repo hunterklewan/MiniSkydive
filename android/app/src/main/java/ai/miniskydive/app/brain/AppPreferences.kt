@@ -13,6 +13,8 @@ data class AgentSettings(
     val asrApiKey: String = "",
     val earlyActionOnPartial: Boolean = true,
     val maxSteps: Int = 24,
+    val llmMode: String = "openai", // "openai" (HTTP vision) | "gemini_live" (Gemini Live WebSocket)
+    val useShizuku: Boolean = false, // execute taps/screenshots through Shizuku shell when authorized
 )
 
 class AppPreferences(context: Context) {
@@ -32,6 +34,8 @@ class AppPreferences(context: Context) {
         asrApiKey = sanitizeAsciiField(prefs.getString("asr_api_key", "") ?: ""),
         earlyActionOnPartial = prefs.getBoolean("early_action_on_partial", true),
         maxSteps = prefs.getInt("max_steps", 24),
+        llmMode = normalizeLlmMode(prefs.getString("llm_mode", "openai")),
+        useShizuku = prefs.getBoolean("use_shizuku", false),
     )
 
     fun save(s: AgentSettings) {
@@ -45,12 +49,17 @@ class AppPreferences(context: Context) {
             .putString("asr_api_key", sanitizeAsciiField(s.asrApiKey))
             .putBoolean("early_action_on_partial", s.earlyActionOnPartial)
             .putInt("max_steps", s.maxSteps.coerceIn(2, 48))
+            .putString("llm_mode", normalizeLlmMode(s.llmMode))
+            .putBoolean("use_shizuku", s.useShizuku)
             .apply()
     }
 
     companion object {
         private val UNICODE_DASHES = Regex("[\\u2010-\\u2015\\u2212\\uFE58\\uFE63\\uFF0D]")
         private val NON_VISIBLE_ASCII = Regex("[^\\x21-\\x7E]+")
+
+        fun normalizeLlmMode(raw: String?): String =
+            if (raw?.trim()?.lowercase() == "gemini_live") "gemini_live" else "openai"
 
         /** Convert Chinese/mobile IME smart dashes (`–`, `—`, `－`) to ASCII `-` and strip non-ASCII/invisible chars. */
         fun sanitizeAsciiField(raw: String): String =
