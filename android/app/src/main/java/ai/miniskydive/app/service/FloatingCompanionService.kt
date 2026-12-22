@@ -6,6 +6,7 @@ import ai.miniskydive.app.brain.ActionParser
 import ai.miniskydive.app.brain.AppLog
 import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.brain.BrainState
+import ai.miniskydive.app.brain.CoordinateMapper
 import ai.miniskydive.app.brain.ExecutorBridge
 import ai.miniskydive.app.brain.RoutineParser
 import ai.miniskydive.app.brain.RoutineScheduler
@@ -14,6 +15,7 @@ import ai.miniskydive.app.brain.RoutineStore
 import ai.miniskydive.app.brain.RoutingLlmTransport
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
+import ai.miniskydive.app.brain.TapTargetResolver
 import ai.miniskydive.app.ui.InkOverlayView
 import ai.miniskydive.app.ui.MainActivity
 import android.Manifest
@@ -55,6 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class FloatingCompanionService : Service(), ExecutorBridge {
 
@@ -690,18 +693,81 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     }
 
     override suspend fun executeAction(cmd: ActionCommand, snapshot: ScreenSnapshot?): Boolean {
+        val svcForTap = MiniSkydiveAccessibilityService.activeInstance
+        val effective = if (snapshot != null && svcForTap != null && cmd.verb in TAP_REFINE_VERBS) {
+            try {
+                refineTapCommand(cmd, snapshot, svcForTap)
+            } catch (e: Exception) {
+                AppLog.log("Tap", "refine failed: ${e.message}")
+                cmd
+            }
+        } else {
+            cmd
+        }
+        if (effective == null) {
+            AppLog.log("Tap", "label not found: ${cmd.text.take(60)}")
+            mainHandler.post { showFloatingBubble("ไม่พบปุ่ม \"${cmd.text.take(40)}\" บนหน้าจอ", 4500L) }
+            return false
+        }
         if (prefs.load().useShizuku && ShizukuShell.isAuthorized()) {
             val ok = withContext(Dispatchers.IO) {
-                ShizukuShell.executeAction(cmd, snapshot) { px, py ->
+                ShizukuShell.executeAction(effective, snapshot) { px, py ->
                     mainHandler.post { inkView?.showTouchRipple(px, py) }
                 }
             }
             if (ok) return true
         }
         val svc = MiniSkydiveAccessibilityService.activeInstance ?: return false
-        return svc.performCommand(cmd, snapshot) { px, py ->
+        return svc.performCommand(effective, snapshot) { px, py ->
             inkView?.showTouchRipple(px, py)
         }
+    }
+
+    /**
+     * Snap model tap coordinates to real accessibility nodes and resolve `tap_text` labels.
+     * Returns null when a label command has no match and no coordinate hint.
+     */
+    private fun refineTapCommand(
+        cmd: ActionCommand,
+        snap: ScreenSnapshot,
+        svc: MiniSkydiveAccessibilityService,
+    ): ActionCommand? {
+        val frameW = snap.width
+        val frameH = snap.height
+        val physW = snap.physWidth
+        val physH = snap.physHeight
+        val nodes = svc.collectTapNodes()
+        if (cmd.verb == "tap_text") {
+            val hasHint = cmd.x > 0f || cmd.y > 0f
+            val hint = if (hasHint) {
+                CoordinateMapper.toPhysical(cmd.x, cmd.y, frameW, frameH, physW, physH)
+            } else null
+            val hit = TapTargetResolver.findLabel(
+                label = cmd.text,
+                hintX = hint?.first,
+                hintY = hint?.second,
+                nodes = nodes,
+                screenW = physW,
+                screenH = physH,
+            )
+            val target = hit ?: hint
+            if (target == null) return null
+            if (hit == null) {
+                AppLog.log("Tap", "label '${cmd.text.take(60)}' not found, using hint")
+            } else {
+                AppLog.log("Tap", "text '${cmd.text.take(60)}' -> (${hit.first.roundToInt()},${hit.second.roundToInt()}) [${nodes.size} nodes]")
+            }
+            val (fx, fy) = CoordinateMapper.toFrame(target.first, target.second, frameW, frameH, physW, physH)
+            return cmd.copy(verb = "click", x = fx, y = fy)
+        }
+        val (px, py) = CoordinateMapper.toPhysical(cmd.x, cmd.y, frameW, frameH, physW, physH)
+        val snapped = TapTargetResolver.snapPoint(px, py, nodes, physW, physH) ?: return cmd
+        val (fx, fy) = CoordinateMapper.toFrame(snapped.first, snapped.second, frameW, frameH, physW, physH)
+        AppLog.log(
+            "Tap",
+            "snap (${px.roundToInt()},${py.roundToInt()}) -> (${snapped.first.roundToInt()},${snapped.second.roundToInt()}) [${nodes.size} nodes]"
+        )
+        return cmd.copy(x = fx, y = fy)
     }
 
     override fun onOverlayCommand(cmd: ActionCommand, snapshot: ScreenSnapshot?) {
@@ -833,6 +899,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         private const val NOTIF_ID = 8790
         const val ACTION_STOP_SERVICE = "ai.miniskydive.app.STOP_COMPANION"
         const val ACTION_INTERRUPT_TASK = "ai.miniskydive.app.INTERRUPT_TASK"
+        private val TAP_REFINE_VERBS = setOf("click", "double_click", "right_click", "tap_text")
 
         @Volatile
         var isRunningService: Boolean = false

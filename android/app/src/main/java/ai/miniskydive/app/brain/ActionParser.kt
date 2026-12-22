@@ -182,14 +182,40 @@ object ActionParser {
                     )
                 }
                 "click", "tap" -> {
-                    if (pos.size < 2) return null
-                    val btn = pos.getOrNull(2)?.lowercase() ?: "left"
+                    val hx = pos.getOrNull(0)?.toFloatOrNull()
+                    val hy = pos.getOrNull(1)?.toFloatOrNull()
+                    if (hx != null && hy != null) {
+                        val btn = pos.getOrNull(2)?.lowercase() ?: "left"
+                        ActionCommand(
+                            verb = if (btn == "right") "right_click" else "click",
+                            raw = line,
+                            x = hx,
+                            y = hy,
+                            button = btn,
+                        )
+                    } else if (pos.isNotEmpty() && pos[0].toFloatOrNull() == null) {
+                        // Fallback for models that emit `click "label"` instead of `click_text "label"`.
+                        val hintX = pos.getOrNull(1)?.toFloatOrNull()
+                        val hintY = pos.getOrNull(2)?.toFloatOrNull()
+                        ActionCommand(
+                            verb = "tap_text",
+                            raw = line,
+                            text = pos[0],
+                            x = if (hintX != null && hintY != null) hintX else 0f,
+                            y = if (hintX != null && hintY != null) hintY else 0f,
+                        )
+                    } else null
+                }
+                "click_text", "tap_text", "click_label", "tap_label", "tap_by_text" -> {
+                    if (pos.isEmpty() || pos[0].isBlank()) return null
+                    val hintX = pos.getOrNull(1)?.toFloatOrNull()
+                    val hintY = pos.getOrNull(2)?.toFloatOrNull()
                     ActionCommand(
-                        verb = if (btn == "right") "right_click" else "click",
+                        verb = "tap_text",
                         raw = line,
-                        x = pos[0].toFloat(),
-                        y = pos[1].toFloat(),
-                        button = btn,
+                        text = pos[0],
+                        x = if (hintX != null && hintY != null) hintX else 0f,
+                        y = if (hintX != null && hintY != null) hintY else 0f,
                     )
                 }
                 "double_click", "double", "double_tap" -> {

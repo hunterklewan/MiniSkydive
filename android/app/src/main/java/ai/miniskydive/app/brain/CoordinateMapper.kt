@@ -49,6 +49,39 @@ object CoordinateMapper {
     }
 
     /**
+     * Inverse of [toPhysical]: convert physical touchscreen coordinates back to screenshot-frame
+     * coordinates so a snapped accessibility target can be passed through the existing executors
+     * as a normal `click X Y` command.
+     */
+    fun toFrame(
+        physX: Float,
+        physY: Float,
+        frameW: Int,
+        frameH: Int,
+        physW: Int,
+        physH: Int,
+    ): Pair<Float, Float> {
+        var effPhysW = physW.coerceAtLeast(1)
+        var effPhysH = physH.coerceAtLeast(1)
+        if (frameW > 0 && frameH > 0) {
+            val frameLandscape = frameW > frameH
+            val physLandscape = effPhysW > effPhysH
+            if (frameLandscape != physLandscape) {
+                val tmp = effPhysW
+                effPhysW = effPhysH
+                effPhysH = tmp
+            }
+        }
+        val fw = frameW.coerceAtLeast(1)
+        val fh = frameH.coerceAtLeast(1)
+        val nx = if (effPhysW > 1) physX / (effPhysW - 1).toFloat() else 0f
+        val ny = if (effPhysH > 1) physY / (effPhysH - 1).toFloat() else 0f
+        val fx = (nx.coerceIn(0f, 1f) * fw).coerceIn(0f, fw.toFloat())
+        val fy = (ny.coerceIn(0f, 1f) * fh).coerceIn(0f, fh.toFloat())
+        return fx to fy
+    }
+
+    /**
      * Convert desktop-style `scroll x y dx dy` (`dy < 0` = scroll down content => finger swipes UP)
      * into an edge-safe touchscreen swipe vector inside `12%..88%` width and `15%..85%` height
      * so system edge-back or notification shade pull is never triggered accidentally.

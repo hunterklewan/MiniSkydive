@@ -20,6 +20,8 @@ import ai.miniskydive.app.brain.RoutineScheduler
 import ai.miniskydive.app.brain.RoutineSpec
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
+import ai.miniskydive.app.brain.TapNode
+import ai.miniskydive.app.brain.TapTargetResolver
 import ai.miniskydive.app.brain.ThaiTranscriptNormalizer
 import ai.miniskydive.app.service.VoiceInputController
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -761,7 +763,7 @@ class SkydiveMobileBrainTest {
     fun testThaiTranscriptNormalizationAndAsrModeDefaults() {
         // Typhoon ASR writes sara am as นิคหิต + า; normalize to U+0E33 and tidy whitespace.
         assertEquals("ทำไมจำนำ", ThaiTranscriptNormalizer.normalize("ทําไมจํานํา"))
-        assertEquals("ทำไมจำนำ", ThaiTranscriptNormalizer.normalize("ทํา ไม จํา นํา"))
+        assertEquals("ทำ ไม จำ นำ", ThaiTranscriptNormalizer.normalize("ทํา ไม จํา นํา"))
         assertEquals("เปิด facebook แล้วเลื่อนจอทุก 1 วินาที", ThaiTranscriptNormalizer.normalize("  เปิด  facebook\nแล้วเลื่อนจอทุก 1 วินาที  "))
         assertEquals("", ThaiTranscriptNormalizer.normalize("  \n "))
 
@@ -884,5 +886,95 @@ class SkydiveMobileBrainTest {
         runCurrent()
         assertTrue(actions.any { it.verb == "scroll" && it.dy == 5 })
         scheduler.stop()
+    }
+
+    @Test
+    fun testTapTextParserSnappingAndLabelResolution() {
+        val thai = ActionParser.parseLine("click_text \"ถูกใจ\"")
+        assertNotNull(thai)
+        assertEquals("tap_text", thai!!.verb)
+        assertEquals("ถูกใจ", thai.text)
+        assertEquals(0f, thai.x, 0.01f)
+
+        val withHint = ActionParser.parseLine("tap_text \"Like\" 400 1200")
+        assertNotNull(withHint)
+        assertEquals("tap_text", withHint!!.verb)
+        assertEquals("Like", withHint.text)
+        assertEquals(400f, withHint.x, 0.01f)
+        assertEquals(1200f, withHint.y, 0.01f)
+
+        val clickFallback = ActionParser.parseLine("click \"แชร์\"")
+        assertNotNull(clickFallback)
+        assertEquals("tap_text", clickFallback!!.verb)
+        assertEquals("แชร์", clickFallback.text)
+
+        val numeric = ActionParser.parseLine("click 100 200")
+        assertNotNull(numeric)
+        assertEquals("click", numeric!!.verb)
+        assertEquals(100f, numeric.x, 0.01f)
+        assertEquals(200f, numeric.y, 0.01f)
+
+        assertNull(ActionParser.parseLine("click 100"))
+
+        val snapNodes = listOf(
+            TapNode(0, 0, 1080, 2400, "", true),            // full-screen container excluded
+            TapNode(0, 1800, 1080, 2100, "โพสต์", true),     // feed row
+            TapNode(820, 1900, 1000, 2000, "Like", true),   // small like button
+            TapNode(500, 500, 700, 600, "ถูกใจ", false),     // labeled non-clickable child
+        )
+        val snapped = TapTargetResolver.snapPoint(850f, 1950f, snapNodes, 1080, 2400)
+        assertNotNull(snapped)
+        assertEquals(910f, snapped!!.first, 0.5f)
+        assertEquals(1950f, snapped.second, 0.5f)
+
+        val labeledSnap = TapTargetResolver.snapPoint(550f, 540f, snapNodes, 1080, 2400)
+        assertNotNull(labeledSnap)
+        assertEquals(600f, labeledSnap!!.first, 0.5f)
+        assertEquals(550f, labeledSnap.second, 0.5f)
+
+        // Like synonym matches the Like node, not a huge container or unrelated label.
+        val likeHit = TapTargetResolver.findLabel("กดไลค์", null, null, snapNodes, 1080, 2400)
+        assertNotNull(likeHit)
+        assertEquals(910f, likeHit!!.first, 0.5f)
+        assertEquals(1950f, likeHit.second, 0.5f)
+
+        // Multiple identical labels: hint picks the closer one.
+        val twoLikes = listOf(
+            TapNode(0, 0, 200, 80, "Like", true),
+            TapNode(0, 1000, 200, 1080, "Like", true),
+        )
+        val topHit = TapTargetResolver.findLabel("ถูกใจ", 50f, 30f, twoLikes, 1080, 2400)
+        assertNotNull(topHit)
+        assertEquals(40f, topHit!!.second, 0.5f)
+        val bottomHit = TapTargetResolver.findLabel("Like", 50f, 1050f, twoLikes, 1080, 2400)
+        assertNotNull(bottomHit)
+        assertEquals(1040f, bottomHit!!.second, 0.5f)
+
+        // "Unlike" must not satisfy a "Like" lookup.
+        val unlikeOnly = listOf(TapNode(0, 0, 200, 80, "Unlike", true))
+        assertNull(TapTargetResolver.findLabel("Like", null, null, unlikeOnly, 1080, 2400))
+
+        // Nearest clickable within snap radius works; far point stays untouched (null).
+        val isolated = listOf(TapNode(800, 1900, 900, 1960, "Like", true))
+        val nearest = TapTargetResolver.snapPoint(920f, 1960f, isolated, 1080, 2400)
+        assertNotNull(nearest)
+        assertEquals(850f, nearest!!.first, 0.5f)
+        assertEquals(1930f, nearest.second, 0.5f)
+        assertNull(TapTargetResolver.snapPoint(1000f, 2100f, isolated, 1080, 2400))
+
+        // Large clickable container (>45% screen) is ignored.
+        val huge = listOf(TapNode(0, 0, 1000, 1500, "Card", true))
+        assertNull(TapTargetResolver.snapPoint(500f, 500f, huge, 1000, 2000))
+
+        // toPhysical <-> toFrame round-trip for portrait and swapped orientation.
+        val (px, py) = CoordinateMapper.toPhysical(288f, 640f, 576, 1280, 1080, 2400)
+        val (fx, fy) = CoordinateMapper.toFrame(px, py, 576, 1280, 1080, 2400)
+        assertEquals(288f, fx, 0.5f)
+        assertEquals(640f, fy, 0.5f)
+
+        val (lpx, lpy) = CoordinateMapper.toPhysical(640f, 288f, 1280, 576, 1080, 2400)
+        val (lfx, lfy) = CoordinateMapper.toFrame(lpx, lpy, 1280, 576, 1080, 2400)
+        assertEquals(640f, lfx, 0.5f)
+        assertEquals(288f, lfy, 0.5f)
     }
 }

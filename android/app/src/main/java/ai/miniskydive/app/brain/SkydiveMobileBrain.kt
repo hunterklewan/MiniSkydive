@@ -306,14 +306,18 @@ class SkydiveMobileBrain(
                     "wait" -> {
                         delay(cmd.ms.toLong().coerceIn(50L, 3000L))
                     }
-                    "click", "double_click", "right_click" -> {
+                    "click", "double_click", "right_click", "tap_text" -> {
                         if (cmd.isOverlay) {
                             idx++
                             continue
                         }
-                        val sameTapSpot = lastExecutedCmd?.verb == cmd.verb &&
-                            abs(lastExecutedCmd.x - cmd.x) <= 24f &&
-                            abs(lastExecutedCmd.y - cmd.y) <= 24f
+                        val sameTapSpot = if (cmd.verb == "tap_text" && lastExecutedCmd?.verb == "tap_text") {
+                            cmd.text.equals(lastExecutedCmd.text, ignoreCase = true)
+                        } else {
+                            lastExecutedCmd?.verb == cmd.verb &&
+                                abs(lastExecutedCmd.x - cmd.x) <= 24f &&
+                                abs(lastExecutedCmd.y - cmd.y) <= 24f
+                        }
                         if (sameTapSpot) {
                             duplicateActionStreak++
                             if (duplicateActionStreak >= 2) {

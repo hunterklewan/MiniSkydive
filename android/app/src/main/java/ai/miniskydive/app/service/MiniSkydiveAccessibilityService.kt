@@ -3,6 +3,7 @@ package ai.miniskydive.app.service
 import ai.miniskydive.app.brain.ActionCommand
 import ai.miniskydive.app.brain.CoordinateMapper
 import ai.miniskydive.app.brain.ScreenSnapshot
+import ai.miniskydive.app.brain.TapNode
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.ClipData
@@ -15,6 +16,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.util.DisplayMetrics
@@ -339,6 +341,54 @@ class MiniSkydiveAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    /**
+     * Collect visible accessibility nodes (bounds + labels + clickability) in physical screen pixels.
+     * Used by the executor layer to snap imprecise model taps to real controls and to resolve
+     * `click_text "label"` commands.
+     */
+    fun collectTapNodes(maxNodes: Int = 700): List<TapNode> {
+        val root = rootInActiveWindow ?: return emptyList()
+        val out = ArrayList<TapNode>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        while (queue.isNotEmpty() && out.size < maxNodes && visited < maxNodes * 2) {
+            val node = queue.removeFirst()
+            visited++
+            try {
+                if (!node.isVisibleToUser && node !== root) continue
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val parts = ArrayList<String>(3)
+                node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+                node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+                node.hintText?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { parts.add(it) }
+                val label = parts.joinToString(" ").take(160)
+                val clickable = node.isClickable ||
+                    node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                if (rect.width() > 0 && rect.height() > 0 && (clickable || label.isNotBlank())) {
+                    out.add(
+                        TapNode(
+                            left = rect.left,
+                            top = rect.top,
+                            right = rect.right,
+                            bottom = rect.bottom,
+                            label = label,
+                            clickable = clickable,
+                        )
+                    )
+                }
+                val childCount = node.childCount.coerceAtMost(80)
+                for (i in 0 until childCount) {
+                    node.getChild(i)?.let { queue.add(it) }
+                }
+            } catch (_: Exception) {
+                // Some apps throw on stale nodes; skip and keep scanning.
+            }
+        }
+        return out
     }
 
     companion object {
