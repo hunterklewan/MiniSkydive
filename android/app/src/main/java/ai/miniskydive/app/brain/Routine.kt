@@ -102,7 +102,9 @@ object RoutineParser {
 
     fun looksLikeRoutine(rawText: String): Boolean {
         val lower = normalizeDigits(rawText).lowercase(Locale.ROOT)
-        return hasScrollIntent(lower) && (lower.contains("ทุก") || lower.contains("every"))
+        if (!hasScrollIntent(lower)) return false
+        return lower.contains("ทุก") || lower.contains("every") ||
+            lower.contains("เปิด") || lower.contains("open") || lower.contains("launch")
     }
 
     fun isStopCommand(rawText: String): Boolean {

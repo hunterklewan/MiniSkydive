@@ -803,6 +803,7 @@ class SkydiveMobileBrainTest {
         assertNull(RoutineParser.parse("เลื่อนจอลง"))
         assertNull(RoutineParser.parse("เปิด facebook"))
         assertTrue(RoutineParser.looksLikeRoutine("เปิด facebook แล้วเลื่อนจอทุก 1 วินาที"))
+        assertTrue(RoutineParser.looksLikeRoutine("เปิด facebook เลื่อนจอ"))
         assertFalse(RoutineParser.looksLikeRoutine("เปิด facebook"))
         assertTrue(RoutineParser.isStopCommand("หยุดเลื่อนจอ"))
         assertTrue(RoutineParser.isStopCommand("stop scrolling"))
@@ -815,6 +816,7 @@ class SkydiveMobileBrainTest {
         assertEquals(fb.displayLabel, roundTrip.displayLabel)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun testRoutineSchedulerRunsLocallyAndSkipsScreenOff() = runTest {
         val actions = mutableListOf<ActionCommand>()
