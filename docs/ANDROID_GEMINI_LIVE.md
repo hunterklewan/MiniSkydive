@@ -1,6 +1,6 @@
 # Android Gemini Live + 50k Context + Shizuku + Thai UI (fork notes)
 
-This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.6-gemini-live`):
+This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.7-gemini-live`):
 
 ## 1. Gemini Live transport (`brain/GeminiLiveClient.kt`)
 
@@ -47,6 +47,15 @@ GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the 
 ## 0.2.1 fix
 
 `0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
+
+## 0.2.7 changes (Phase 3b — Gemini 4 Live native voice replies via AudioTrack)
+
+- **Direct voice reply from Gemini Live**: new `GeminiLiveVoiceClient` opens a persistent `BidiGenerateContent` WebSocket to the configured Live model (default `gemini-4-live`) with `responseModalities = ["AUDIO"]`, `outputAudioTranscription`, sliding-window context compression, and a voice-only system instruction. Assistant `say` replies are sent as `clientContent` text turns; the returned 16-bit PCM audio (`serverContent.modelTurn.parts[].inlineData`, typically 24 kHz mono) is streamed to a new `LiveAudioPlayer` (`AudioTrack`, usage accessibility/speech, ~200 ms buffer).
+- **Session reuse & lifecycle**: the Live voice socket is reused across replies (up to 12 turns or 10 minutes) and rotates/reconnects automatically on `goAway`, close, error, send failure, timeout (15 s setup / 45 s reply) or `cancelActive()`. The service stops playback and closes the voice session on shutdown, notification stop, capsule stop button, badge tap, text send and when a new finished voice command arrives.
+- **Transcript & fallback**: `serverContent.outputTranscription.text` is collected as the spoken transcript (bubble updates to it after playback) and `modelTurn.parts[].text` is used as a fallback. If the Live voice reply fails before any audio is played, returns no audio, or the setting is off / API key missing / OpenAI mode, the app automatically falls back to Android `TextToSpeech` (Thai) with the original `say` text. If audio already started playing, a later error is logged without repeating speech.
+- **Setting**: Gemini mode now shows a checkbox **เสียงตอบจาก Gemini Live (เสียงธรรมชาติผ่าน AudioTrack)** (default on, saved as `live_voice_reply` in `miniskydive_prefs`); turn it off to always use TTS.
+- **Diagnostics**: request/played/fallback/audio-drain/error lines are logged under `VoiceLive` in the log card.
+- Release `0.2.7-gemini-live` (versionCode 9).
 
 ## 0.2.6 changes (Phase 3a — embedded offline Thai ASR)
 

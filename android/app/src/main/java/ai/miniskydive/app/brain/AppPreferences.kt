@@ -19,6 +19,7 @@ data class AgentSettings(
     val useShizuku: Boolean = false, // execute taps/screenshots through Shizuku shell when authorized
     val workerModel: String = GeminiModelCatalog.DEFAULT_WORKER_MODEL, // Gemini screen-worker model (free tier choice)
     val workerThinkingLevel: String = "minimal", // minimal | low | medium | high
+    val liveVoiceReply: Boolean = true, // speak replies through Gemini Live native audio (TTS fallback)
 )
 
 class AppPreferences(context: Context) {
@@ -58,6 +59,7 @@ class AppPreferences(context: Context) {
             workerThinkingLevel = GeminiModelCatalog.normalizeThinkingLevel(
                 prefs.getString("worker_thinking_level", "minimal")
             ),
+            liveVoiceReply = prefs.getBoolean("live_voice_reply", true),
         )
     }
 
@@ -76,6 +78,7 @@ class AppPreferences(context: Context) {
             .putBoolean("use_shizuku", s.useShizuku)
             .putString("worker_model", GeminiModelCatalog.cleanModel(s.workerModel).ifBlank { GeminiModelCatalog.DEFAULT_WORKER_MODEL })
             .putString("worker_thinking_level", GeminiModelCatalog.normalizeThinkingLevel(s.workerThinkingLevel))
+            .putBoolean("live_voice_reply", s.liveVoiceReply)
             .apply()
     }
 

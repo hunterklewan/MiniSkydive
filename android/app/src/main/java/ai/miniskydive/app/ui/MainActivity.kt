@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var workerSection: LinearLayout
     private lateinit var workerModelField: EditText
     private lateinit var workerThinkingField: EditText
+    private lateinit var liveVoiceToggle: CheckBox
     private val workerPresetRows = mutableMapOf<String, TextView>()
     private var logTextView: TextView? = null
 
@@ -330,11 +331,21 @@ class MainActivity : AppCompatActivity() {
         })
         llmCard.addView(workerSection)
 
+        liveVoiceToggle = CheckBox(this).apply {
+            text = "เสียงตอบจาก Gemini Live (เสียงธรรมชาติผ่าน AudioTrack)\nปิด = ใช้เสียง TTS ของเครื่อง; ถ้า Live ผิดพลาดจะสลับไป TTS ให้อัตโนมัติ"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            isChecked = true
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        llmCard.addView(liveVoiceToggle)
+
         fun applyLlmModeUi(gemini: Boolean) {
             llmUrlRow.visibility = if (gemini) View.GONE else View.VISIBLE
             llmUrlField.hint = if (gemini) "" else "https://api.example.com/v1"
             llmModelField.hint = if (gemini) "gemini-4-live" else "เช่น gemini-4-live หรือชื่อโมเดล"
             workerSection.visibility = if (gemini) View.VISIBLE else View.GONE
+            liveVoiceToggle.visibility = if (gemini) View.VISIBLE else View.GONE
         }
         llmModeGroup.setOnCheckedChangeListener { _, checkedId ->
             val gemini = checkedId == llmModeGeminiRadio.id
@@ -475,6 +486,7 @@ class MainActivity : AppCompatActivity() {
         llmKeyField.setText(s.llmApiKey)
         workerModelField.setText(s.workerModel.ifBlank { GeminiModelCatalog.DEFAULT_WORKER_MODEL })
         workerThinkingField.setText(s.workerThinkingLevel)
+        liveVoiceToggle.isChecked = s.liveVoiceReply
         shizukuToggle.isChecked = s.useShizuku
         val geminiMode = AppPreferences.normalizeLlmMode(s.llmMode) == "gemini_live"
         if (geminiMode) {
@@ -483,6 +495,7 @@ class MainActivity : AppCompatActivity() {
             llmModeOpenAiRadio.isChecked = true
         }
         workerSection.visibility = if (geminiMode) View.VISIBLE else View.GONE
+        liveVoiceToggle.visibility = if (geminiMode) View.VISIBLE else View.GONE
         refreshWorkerPresetStyles()
         asrUrlField.setText(s.asrEndpoint)
         asrModelField.setText(s.asrModel)
@@ -572,6 +585,7 @@ class MainActivity : AppCompatActivity() {
                 GeminiModelCatalog.DEFAULT_WORKER_MODEL
             },
             workerThinkingLevel = GeminiModelCatalog.normalizeThinkingLevel(workerThinkingField.text?.toString()),
+            liveVoiceReply = liveVoiceToggle.isChecked,
         )
     }
 
@@ -581,7 +595,8 @@ class MainActivity : AppCompatActivity() {
         AppLog.log(
             "UI",
             "start mode=${settings.llmMode} live=${settings.llmModel} worker=${settings.workerModel} " +
-                "thinking=${settings.workerThinkingLevel} asr=${settings.asrMode}/${settings.asrModel}"
+                "thinking=${settings.workerThinkingLevel} asr=${settings.asrMode}/${settings.asrModel} " +
+                "liveVoice=${settings.liveVoiceReply}"
         )
 
         if (!Settings.canDrawOverlays(this)) {

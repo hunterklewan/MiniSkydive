@@ -8,6 +8,8 @@ import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.brain.BrainState
 import ai.miniskydive.app.brain.CoordinateMapper
 import ai.miniskydive.app.brain.ExecutorBridge
+import ai.miniskydive.app.brain.GeminiLiveVoiceClient
+import ai.miniskydive.app.brain.GeminiModelCatalog
 import ai.miniskydive.app.brain.RoutineParser
 import ai.miniskydive.app.brain.RoutineScheduler
 import ai.miniskydive.app.brain.RoutineSpec
@@ -49,13 +51,18 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -80,6 +87,11 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var pendingSpeak: String? = null
+    private var liveVoiceClient: GeminiLiveVoiceClient? = null
+    private var speechJob: Job? = null
+    @Volatile
+    private var activeVoicePlayer: LiveAudioPlayer? = null
+    private var speechSeq: Int = 0
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private lateinit var routineStore: RoutineStore
     private lateinit var routineScheduler: RoutineScheduler
@@ -96,6 +108,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         isRunningService = true
         prefs = AppPreferences(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        liveVoiceClient = GeminiLiveVoiceClient()
         initTts()
 
         routineStore = RoutineStore(this)
@@ -133,7 +146,11 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             onTranscript = { text, isPartial ->
                 mainHandler.post {
                     if (!isRunningService || !brain.isLiveListening()) return@post
-                    if (!isPartial) AppLog.log("STT", "heard: ${text.take(160)}")
+                    if (!isPartial) {
+                        AppLog.log("STT", "heard: ${text.take(160)}")
+                        // A finished user utterance interrupts any assistant voice output.
+                        stopVoiceOutput()
+                    }
                     if (handleRoutineUtterance(text, isPartial)) return@post
                     showFloatingBubble("เสียง: $text", autoHideMs = 4500L)
                     brain.onUserUtterance(text, isPartial = isPartial)
@@ -182,6 +199,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             }
             ACTION_INTERRUPT_TASK -> {
                 closeInputDrawer()
+                stopVoiceOutput()
                 stopRoutine(announce = true, clearStore = true)
                 brain.interrupt("notification_stop")
             }
@@ -198,6 +216,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
+        stopVoiceOutput()
+        liveVoiceClient?.close()
+        liveVoiceClient = null
         releaseTts()
         serviceScope.cancel()
         removeOverlayWindows()
@@ -216,6 +237,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
+        stopVoiceOutput()
+        liveVoiceClient?.close()
+        liveVoiceClient = null
         releaseTts()
         serviceScope.cancel()
         removeOverlayWindows()
@@ -446,6 +470,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = roundedBg("#2610B981", "#10B981", radiusDp = 18f, strokeDp = 1f)
             setOnClickListener {
+                stopVoiceOutput()
                 if (activeRoutineLabel != null) {
                     closeInputDrawer()
                     stopRoutine(announce = true, clearStore = true)
@@ -476,6 +501,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             background = roundedBg("#E11D48", "#FB7185", radiusDp = 16f, strokeDp = 1f)
             setOnClickListener {
                 closeInputDrawer()
+                stopVoiceOutput()
                 stopRoutine(announce = true, clearStore = true)
                 brain.interrupt("floating_stop_btn")
             }
@@ -552,6 +578,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             if (txt.isNotEmpty()) {
                 input.setText("")
                 closeInputDrawer()
+                stopVoiceOutput()
                 if (!handleRoutineUtterance(txt, isPartial = false)) {
                     brain.onUserUtterance(txt, isPartial = false)
                 }
@@ -817,11 +844,83 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private fun speakAssistant(text: String) {
         val clean = text.trim().take(600)
         if (clean.isEmpty()) return
-        if (!ttsReady) {
-            pendingSpeak = clean
+        stopVoiceOutput()
+        val settings = prefs.load()
+        val useLive = AppPreferences.normalizeLlmMode(settings.llmMode) == "gemini_live" &&
+            settings.liveVoiceReply &&
+            settings.llmApiKey.isNotBlank()
+        if (!useLive) {
+            speakWithTts(clean)
             return
         }
-        speakNow(clean)
+        val client = liveVoiceClient
+        if (client == null) {
+            speakWithTts(clean)
+            return
+        }
+        val seq = speechSeq
+        val model = settings.llmModel.ifBlank { GeminiModelCatalog.DEFAULT_LIVE_MODEL }
+        AppLog.log("VoiceLive", "request model=$model chars=${clean.length}")
+        speechJob = serviceScope.launch(Dispatchers.IO) {
+            val player = LiveAudioPlayer()
+            activeVoicePlayer = player
+            val wroteAudio = AtomicBoolean(false)
+            var playerStarted = false
+            var transcript = ""
+            var failure: Throwable? = null
+            try {
+                transcript = client.speak(
+                    settings = settings,
+                    text = clean,
+                    onAudioChunk = { chunk ->
+                        if (!playerStarted) {
+                            player.start(chunk.sampleRate)
+                            playerStarted = true
+                        }
+                        if (!player.write(chunk.pcm16le)) throw IOException("AudioTrack write failed")
+                        wroteAudio.set(true)
+                    },
+                    onTranscript = { _ -> },
+                )
+            } catch (e: Throwable) {
+                failure = e
+                if (e is CancellationException) throw e
+            } finally {
+                if (wroteAudio.get()) player.finish() else player.stop()
+                if (activeVoicePlayer === player) activeVoicePlayer = null
+            }
+            val played = wroteAudio.get()
+            mainHandler.post {
+                if (seq != speechSeq) return@post
+                if (played) {
+                    AppLog.log("VoiceLive", "played transcript=${transcript.take(160)}")
+                    if (transcript.isNotBlank()) showFloatingBubble(transcript, autoHideMs = 8000L)
+                } else {
+                    val reason = failure?.message ?: "no audio"
+                    AppLog.log("VoiceLive", "fallback TTS: ${reason.take(160)}")
+                    speakWithTts(clean)
+                }
+            }
+        }
+    }
+
+    private fun speakWithTts(text: String) {
+        if (!ttsReady) {
+            pendingSpeak = text
+            return
+        }
+        speakNow(text)
+    }
+
+    private fun stopVoiceOutput() {
+        speechSeq++
+        speechJob?.cancel()
+        speechJob = null
+        pendingSpeak = null
+        runCatching { liveVoiceClient?.cancelActive() }
+        activeVoicePlayer?.stop()
+        activeVoicePlayer = null
+        runCatching { tts?.stop() }
     }
 
     private fun speakNow(text: String) {

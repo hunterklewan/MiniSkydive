@@ -10,6 +10,7 @@ import ai.miniskydive.app.brain.CoordinateMapper
 import ai.miniskydive.app.brain.ExecutorBridge
 import ai.miniskydive.app.brain.GeminiApiClient
 import ai.miniskydive.app.brain.GeminiLiveClient
+import ai.miniskydive.app.brain.GeminiLiveVoiceClient
 import ai.miniskydive.app.brain.GeminiModelCatalog
 import ai.miniskydive.app.brain.LineActionParser
 import ai.miniskydive.app.brain.LlmTransport
@@ -43,6 +44,7 @@ import java.io.OutputStreamWriter
 import java.net.ServerSocket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -976,5 +978,81 @@ class SkydiveMobileBrainTest {
         val (lfx, lfy) = CoordinateMapper.toFrame(lpx, lpy, 1280, 576, 1080, 2400)
         assertEquals(640f, lfx, 0.5f)
         assertEquals(288f, lfy, 0.5f)
+    }
+
+    @Test
+    fun testGeminiLiveVoiceSetupContentAndAudioParsing() {
+        assertEquals("gemini-4-live", GeminiLiveVoiceClient.DEFAULT_MODEL)
+        assertTrue(AgentSettings().liveVoiceReply)
+
+        val setup = GeminiLiveVoiceClient.buildVoiceSetup("models/gemini-4-live")
+        val payload = setup.getJSONObject("setup")
+        assertEquals("models/gemini-4-live", payload.getString("model"))
+        val modalities = payload.getJSONObject("generationConfig").getJSONArray("responseModalities")
+        assertEquals(1, modalities.length())
+        assertEquals("AUDIO", modalities.getString(0))
+        assertTrue(payload.has("outputAudioTranscription"))
+        assertTrue(payload.has("contextWindowCompression"))
+        assertTrue(payload.getJSONObject("systemInstruction").getJSONArray("parts")
+            .getJSONObject(0).getString("text").contains("MiniSkydive"))
+
+        val content = GeminiLiveVoiceClient.buildVoiceClientContent("สวัสดีครับ")
+        val turn = content.getJSONObject("clientContent").getJSONArray("turns").getJSONObject(0)
+        assertEquals("user", turn.getString("role"))
+        assertEquals("สวัสดีครับ", turn.getJSONArray("parts").getJSONObject(0).getString("text"))
+        assertTrue(content.getJSONObject("clientContent").getBoolean("turnComplete"))
+
+        assertEquals(24_000, GeminiLiveVoiceClient.parseAudioSampleRate("audio/pcm;rate=24000"))
+        assertEquals(24_000, GeminiLiveVoiceClient.parseAudioSampleRate("audio/pcm"))
+        assertEquals(16_000, GeminiLiveVoiceClient.parseAudioSampleRate("audio/L16;codec=pcm;rate=16000"))
+        assertEquals(24_000, GeminiLiveVoiceClient.parseAudioSampleRate("audio/pcm;rate=abc"))
+
+        val pcm = byteArrayOf(1, 2, 3, 4, 5, 6)
+        val b64 = Base64.getEncoder().encodeToString(pcm)
+        val serverMsg = JSONObject().put(
+            "serverContent",
+            JSONObject()
+                .put(
+                    "modelTurn",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray()
+                            .put(JSONObject().put("inlineData", JSONObject()
+                                .put("mimeType", "audio/pcm;rate=24000")
+                                .put("data", b64)))
+                            .put(JSONObject().put("inlineData", JSONObject()
+                                .put("mimeType", "image/jpeg")
+                                .put("data", b64)))
+                            .put(JSONObject().put("thought", true).put("inlineData", JSONObject()
+                                .put("mimeType", "audio/pcm;rate=24000")
+                                .put("data", b64)))
+                            .put(JSONObject().put("inlineData", JSONObject()
+                                .put("mimeType", "audio/pcm;rate=24000")
+                                .put("data", "not-base64!!!")))
+                    )
+                )
+                .put("outputTranscription", JSONObject().put("text", "สวัสดี"))
+        )
+        val chunks = GeminiLiveVoiceClient.extractAudioChunks(serverMsg)
+        assertEquals(1, chunks.size)
+        assertEquals(24_000, chunks[0].sampleRate)
+        assertTrue(pcm.contentEquals(chunks[0].pcm16le))
+        assertEquals("สวัสดี", GeminiLiveVoiceClient.extractTranscriptPiece(serverMsg))
+        assertEquals("", GeminiLiveVoiceClient.extractModelText(serverMsg))
+
+        val textOnly = JSONObject().put(
+            "serverContent",
+            JSONObject().put(
+                "modelTurn",
+                JSONObject().put(
+                    "parts",
+                    JSONArray()
+                        .put(JSONObject().put("text", "hello "))
+                        .put(JSONObject().put("text", "world"))
+                )
+            )
+        )
+        assertTrue(GeminiLiveVoiceClient.extractAudioChunks(textOnly).isEmpty())
+        assertEquals("hello world", GeminiLiveVoiceClient.extractModelText(textOnly))
     }
 }
