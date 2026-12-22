@@ -55,6 +55,35 @@ jobs:
           fi
           cp "$AAR_CACHE" android/app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
 
+      - name: Cache offline speech models (Silero VAD + SenseVoice-Small int8)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/miniskydive-models
+          key: miniskydive-models-silero-v1-sensevoice-int8-v1
+
+      - name: Stage bundled offline VAD & ASR models
+        run: |
+          MODEL_CACHE=~/.cache/miniskydive-models
+          ASSET_DIR=android/app/src/main/assets/models
+          mkdir -p "$MODEL_CACHE/sensevoice" "$ASSET_DIR/sensevoice"
+          SILERO="$MODEL_CACHE/silero_vad.onnx"
+          if [ ! -s "$SILERO" ]; then
+            curl -fL --retry 4 -o "$SILERO.part" \
+              "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+            mv "$SILERO.part" "$SILERO"
+          fi
+          cp "$SILERO" "$ASSET_DIR/silero_vad.onnx"
+          for fname in tokens.txt model.int8.onnx; do
+            dst="$MODEL_CACHE/sensevoice/$fname"
+            if [ ! -s "$dst" ]; then
+              curl -fL --retry 4 --retry-delay 3 -o "$dst.part" \
+                "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/$fname"
+              mv "$dst.part" "$dst"
+            fi
+            cp "$dst" "$ASSET_DIR/sensevoice/$fname"
+          done
+          ls -lh "$ASSET_DIR/silero_vad.onnx" "$ASSET_DIR/sensevoice/"
+
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -63,6 +92,18 @@ jobs:
       - name: Compile, test & assemble debug APK
         working-directory: android
         run: gradle :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - name: Verify bundled native libs and offline speech models in APK
+        run: |
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          unzip -l "$APK" | tee /tmp/apk-toc.txt
+          for entry in \
+            "lib/arm64-v8a/libsherpa-onnx-jni.so" \
+            "assets/models/silero_vad.onnx" \
+            "assets/models/sensevoice/model.int8.onnx" \
+            "assets/models/sensevoice/tokens.txt"; do
+            grep -q "$entry" /tmp/apk-toc.txt || { echo "Missing in APK: $entry"; exit 1; }
+          done
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4

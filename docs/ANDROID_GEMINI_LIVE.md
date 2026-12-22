@@ -30,4 +30,8 @@ This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with
 
 ## Build
 
-GitHub Actions workflow `.github/workflows/android-gemini-build.yml` runs `gradle :app:testDebugUnitTest :app:assembleDebug` and uploads `miniskydive-gemini-live-debug-apk` (debug package suffix `.debug`, installable side-by-side with upstream release).
+GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the sherpa-onnx AAR plus bundled offline speech models (`assets/models/silero_vad.onnx`, `assets/models/sensevoice/model.int8.onnx`, `assets/models/sensevoice/tokens.txt`), runs `gradle :app:testDebugUnitTest :app:assembleDebug`, verifies those files are inside the APK, and uploads `miniskydive-gemini-live-debug-apk` (debug package suffix `.debug`, installable side-by-side with upstream release).
+
+## 0.2.1 fix
+
+`0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
