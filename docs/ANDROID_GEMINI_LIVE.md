@@ -1,6 +1,6 @@
 # Android Gemini Live + 50k Context + Shizuku + Thai UI (fork notes)
 
-This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.4-gemini-live`):
+This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.5-gemini-live`):
 
 ## 1. Gemini Live transport (`brain/GeminiLiveClient.kt`)
 
@@ -46,6 +46,14 @@ GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the 
 ## 0.2.1 fix
 
 `0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
+
+## 0.2.5 changes (Phase 2 — local persistent routines)
+
+- **Persistent zero-token routine** (`Routine.kt`, `RoutineScheduler.kt`): say or type e.g. **“เปิด facebook แล้วเลื่อนจอทุก 1 วินาที”**, “เปิด facebook เลื่อนจอทุก 1 นาที”, “เลื่อนจอขึ้นทุก 30 วินาที”, or “scroll every 2 seconds”. The app launches the named app (if any) and then scrolls on a local coroutine timer; each tick only dispatches an Accessibility/Shizuku gesture, so the worker/Live model is not called per tick.
+- **Direction & interval**: down (default), up, left, right; seconds/minutes/hours, clamped 500 ms – 24 h. One-shot commands like “เลื่อนจอลง” are not routines and still go to the normal agent loop.
+- **Stop**: say “หยุดเลื่อนจอ” / “หยุด” / “stop scrolling”, tap the capsule badge or ■ หยุด, or use the notification action. Any new speech barge-in stops the routine immediately.
+- **Persistence & UI**: the active routine is saved in SharedPreferences (`miniskydive_routine`) and resumes when the companion service restarts (not after explicit service exit). The capsule badge shows the active routine label, the foreground notification shows `Routine: …`, daily actions still work, and ticks are skipped while the screen is off.
+- Release `0.2.5-gemini-live` (versionCode 7).
 
 ## 0.2.4 changes (Phase 1 — faster worker models, voice reply, logs)
 

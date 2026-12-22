@@ -15,19 +15,25 @@ import ai.miniskydive.app.brain.LineActionParser
 import ai.miniskydive.app.brain.LlmTransport
 import ai.miniskydive.app.brain.OpenAICompatibleClient
 import ai.miniskydive.app.brain.ReflectionDecision
+import ai.miniskydive.app.brain.RoutineParser
+import ai.miniskydive.app.brain.RoutineScheduler
+import ai.miniskydive.app.brain.RoutineSpec
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
 import ai.miniskydive.app.service.VoiceInputController
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.OutputStreamWriter
@@ -756,5 +762,105 @@ class SkydiveMobileBrainTest {
         assertEquals("gemini_live", AppPreferences.normalizeLlmMode(" Gemini_Live "))
         assertEquals("openai", AppPreferences.normalizeLlmMode("openai"))
         assertEquals("openai", AppPreferences.normalizeLlmMode(null))
+    }
+
+    @Test
+    fun testRoutineParserThaiAndEnglish() {
+        val fb = RoutineParser.parse("เปิด facebook แล้วเลื่อนจอทุก 1 วินาที")
+        assertNotNull(fb)
+        assertEquals("facebook", fb!!.appName)
+        assertEquals(1000L, fb.intervalMs)
+        assertEquals("scroll_down", fb.action)
+        assertEquals(-5, fb.scrollCommand().dy)
+        assertEquals("scroll", fb.scrollCommand().verb)
+        assertEquals(0, fb.scrollCommand().dx)
+
+        val minute = RoutineParser.parse("เปิด facebook เลื่อนจอทุก 1 นาที")
+        assertNotNull(minute)
+        assertEquals("facebook", minute!!.appName)
+        assertEquals(60_000L, minute.intervalMs)
+
+        val up = RoutineParser.parse("เลื่อนจอขึ้นทุก 30 วินาที")
+        assertNotNull(up)
+        assertEquals("scroll_up", up!!.action)
+        assertEquals(5, up.scrollCommand().dy)
+        assertNull(up.appName)
+
+        val english = RoutineParser.parse("scroll every 2 seconds")
+        assertNotNull(english)
+        assertEquals(2000L, english!!.intervalMs)
+        assertEquals("scroll_down", english.action)
+
+        val left = RoutineParser.parse("เลื่อนจอซ้ายทุก 2 วิ")
+        assertNotNull(left)
+        assertEquals("scroll_left", left!!.action)
+        assertEquals(5, left.scrollCommand().dx)
+
+        val thaiDigits = RoutineParser.parse("เลื่อนจอลงทุก ๕ วินาที")
+        assertNotNull(thaiDigits)
+        assertEquals(5000L, thaiDigits!!.intervalMs)
+
+        assertNull(RoutineParser.parse("เลื่อนจอลง"))
+        assertNull(RoutineParser.parse("เปิด facebook"))
+        assertTrue(RoutineParser.looksLikeRoutine("เปิด facebook แล้วเลื่อนจอทุก 1 วินาที"))
+        assertFalse(RoutineParser.looksLikeRoutine("เปิด facebook"))
+        assertTrue(RoutineParser.isStopCommand("หยุดเลื่อนจอ"))
+        assertTrue(RoutineParser.isStopCommand("stop scrolling"))
+        assertFalse(RoutineParser.isStopCommand("เปิด facebook"))
+
+        val roundTrip = RoutineSpec.fromJson(fb.toJson().toString())
+        assertNotNull(roundTrip)
+        assertEquals(fb.appName, roundTrip!!.appName)
+        assertEquals(fb.intervalMs, roundTrip.intervalMs)
+        assertEquals(fb.displayLabel, roundTrip.displayLabel)
+    }
+
+    @Test
+    fun testRoutineSchedulerRunsLocallyAndSkipsScreenOff() = runTest {
+        val actions = mutableListOf<ActionCommand>()
+        val events = mutableListOf<String>()
+        var screenOn = true
+        val scheduler = RoutineScheduler(
+            scope = this,
+            executeAction = { cmd ->
+                actions.add(cmd)
+                true
+            },
+            isScreenOn = { screenOn },
+            onEvent = { events.add(it) },
+            onError = { events.add("error:$it") },
+        )
+        scheduler.start(RoutineSpec(appName = null, action = "scroll_down", intervalMs = 1000L, displayLabel = "test"))
+        advanceTimeBy(3500L)
+        runCurrent()
+        assertEquals(3, actions.size)
+        assertTrue(actions.all { it.verb == "scroll" && it.dy == -5 })
+
+        screenOn = false
+        advanceTimeBy(3000L)
+        runCurrent()
+        assertEquals(3, actions.size)
+
+        screenOn = true
+        advanceTimeBy(1000L)
+        runCurrent()
+        assertEquals(4, actions.size)
+
+        scheduler.stop()
+        advanceTimeBy(5000L)
+        runCurrent()
+        assertEquals(4, actions.size)
+        assertTrue(events.any { it.contains("stopped") })
+
+        actions.clear()
+        scheduler.start(RoutineSpec(appName = "facebook", action = "scroll_up", intervalMs = 1000L, displayLabel = "fb"))
+        runCurrent()
+        assertTrue(actions.isNotEmpty())
+        assertEquals("open_app", actions.first().verb)
+        assertEquals("facebook", actions.first().text)
+        advanceTimeBy(1400L)
+        runCurrent()
+        assertTrue(actions.any { it.verb == "scroll" && it.dy == 5 })
+        scheduler.stop()
     }
 }

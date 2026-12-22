@@ -2,10 +2,15 @@ package ai.miniskydive.app.service
 
 import ai.miniskydive.app.R
 import ai.miniskydive.app.brain.ActionCommand
+import ai.miniskydive.app.brain.ActionParser
 import ai.miniskydive.app.brain.AppLog
 import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.brain.BrainState
 import ai.miniskydive.app.brain.ExecutorBridge
+import ai.miniskydive.app.brain.RoutineParser
+import ai.miniskydive.app.brain.RoutineScheduler
+import ai.miniskydive.app.brain.RoutineSpec
+import ai.miniskydive.app.brain.RoutineStore
 import ai.miniskydive.app.brain.RoutingLlmTransport
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
@@ -28,6 +33,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.text.TextUtils
@@ -41,7 +47,10 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -68,6 +77,12 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var pendingSpeak: String? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private lateinit var routineStore: RoutineStore
+    private lateinit var routineScheduler: RoutineScheduler
+    @Volatile
+    private var activeRoutineLabel: String? = null
+    private var lastBrainState: BrainState = BrainState.IDLE
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -80,6 +95,20 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         initTts()
 
+        routineStore = RoutineStore(this)
+        routineScheduler = RoutineScheduler(
+            scope = serviceScope,
+            executeAction = { cmd -> executeAction(cmd, null) },
+            isScreenOn = { isScreenInteractive() },
+            onEvent = { msg -> mainHandler.post { handleRoutineEvent(msg) } },
+            onError = { err ->
+                mainHandler.post {
+                    AppLog.log("Routine", "error: $err")
+                    showFloatingBubble(err, autoHideMs = 5000L)
+                }
+            },
+        )
+
         brain = SkydiveMobileBrain(
             bridge = this,
             settingsProvider = { prefs.load() },
@@ -91,7 +120,10 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             transport = transport,
             onSpeechStart = {
                 mainHandler.post {
-                    if (!isRunningService || !brain.isLiveListening()) return@post
+                    if (!isRunningService) return@post
+                    // Barge-in: any new speech stops a running local routine immediately.
+                    if (activeRoutineLabel != null) stopRoutine(announce = false, clearStore = true)
+                    if (!brain.isLiveListening()) return@post
                     brain.onVoiceSpeechDetected()
                 }
             },
@@ -99,6 +131,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                 mainHandler.post {
                     if (!isRunningService || !brain.isLiveListening()) return@post
                     if (!isPartial) AppLog.log("STT", "heard: ${text.take(160)}")
+                    if (handleRoutineUtterance(text, isPartial)) return@post
                     showFloatingBubble("เสียง: $text", autoHideMs = 4500L)
                     brain.onUserUtterance(text, isPartial = isPartial)
                 }
@@ -128,6 +161,14 @@ class FloatingCompanionService : Service(), ExecutorBridge {
 
         voiceController.prewarmAsync()
         setVoiceLive(hasMicPermission())
+        val restoredRoutine = routineStore.load()
+        if (restoredRoutine != null) {
+            mainHandler.post {
+                if (isRunningService && routineScheduler.spec == null) {
+                    startRoutine(restoredRoutine, announce = true, persist = false)
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -138,6 +179,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             }
             ACTION_INTERRUPT_TASK -> {
                 closeInputDrawer()
+                stopRoutine(announce = true, clearStore = true)
                 brain.interrupt("notification_stop")
             }
         }
@@ -148,10 +190,13 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         isRunningService = false
         AppLog.log("Service", "shutdownAndExit")
         MiniSkydiveAccessibilityService.overlayVisibilityHook = null
+        routineStore.clear()
+        routineScheduler.cancelSilently()
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
         releaseTts()
+        serviceScope.cancel()
         removeOverlayWindows()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -163,10 +208,13 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     override fun onDestroy() {
         isRunningService = false
         MiniSkydiveAccessibilityService.overlayVisibilityHook = null
+        if (::routineStore.isInitialized) routineStore.clear()
+        if (::routineScheduler.isInitialized) routineScheduler.cancelSilently()
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
         releaseTts()
+        serviceScope.cancel()
         removeOverlayWindows()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -178,6 +226,80 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private fun hasMicPermission(): Boolean =
         ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
+    private fun isScreenInteractive(): Boolean =
+        (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+
+    private fun handleRoutineUtterance(text: String, isPartial: Boolean): Boolean {
+        if (isPartial) {
+            return RoutineParser.looksLikeRoutine(text)
+        }
+        val stopRequested = RoutineParser.isStopCommand(text)
+        if (stopRequested) {
+            val wasActive = routineScheduler.spec != null || activeRoutineLabel != null
+            if (wasActive) {
+                stopRoutine(announce = true, clearStore = true)
+            } else {
+                showFloatingBubble("ไม่มี Routine ที่กำลังทำงานอยู่", autoHideMs = 3000L)
+            }
+            return true
+        }
+        if (activeRoutineLabel != null && ActionParser.matchInstantStop(text)) {
+            stopRoutine(announce = true, clearStore = true)
+            return true
+        }
+        val spec = RoutineParser.parse(text)
+        if (spec != null) {
+            if (activeRoutineLabel != null) stopRoutine(announce = false, clearStore = true)
+            if (brain.isRunning()) brain.interrupt("routine_start", silent = true)
+            startRoutine(spec, announce = true, persist = true)
+            return true
+        }
+        if (activeRoutineLabel != null) {
+            stopRoutine(announce = false, clearStore = true)
+        }
+        return false
+    }
+
+    private fun startRoutine(spec: RoutineSpec, announce: Boolean, persist: Boolean = true) {
+        activeRoutineLabel = spec.displayLabel
+        if (persist) routineStore.save(spec)
+        routineScheduler.start(spec)
+        if (announce) {
+            showFloatingBubble("เริ่ม Routine: ${spec.displayLabel} (ไม่ใช้โทเค็น)", autoHideMs = 5000L)
+        }
+        refreshRoutineUi()
+    }
+
+    private fun stopRoutine(announce: Boolean, clearStore: Boolean) {
+        val existed = routineScheduler.spec != null || activeRoutineLabel != null
+        routineScheduler.stop()
+        activeRoutineLabel = null
+        if (clearStore) routineStore.clear()
+        if (existed && announce) {
+            showFloatingBubble("หยุด Routine แล้ว", autoHideMs = 3500L)
+        }
+        refreshRoutineUi()
+    }
+
+    private fun handleRoutineEvent(msg: String) {
+        AppLog.log("Routine", msg)
+        if (msg == "finished") {
+            if (activeRoutineLabel != null) {
+                activeRoutineLabel = null
+                routineStore.clear()
+                refreshRoutineUi()
+            }
+        }
+    }
+
+    private fun refreshRoutineUi() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+        if (isRunningService && nm != null) {
+            runCatching { nm.notify(NOTIF_ID, buildNotification()) }
+        }
+        renderBrainStatus()
+    }
+
     private fun promoteToForeground() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
@@ -187,6 +309,19 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         )
         nm.createNotificationChannel(channel)
 
+        val notif = buildNotification()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPermission()) {
+            try {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+                return
+            } catch (_: Exception) {
+            }
+        }
+        startForeground(NOTIF_ID, notif)
+    }
+
+    private fun buildNotification(): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
             1,
@@ -205,25 +340,17 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             Intent(this, FloatingCompanionService::class.java).setAction(ACTION_STOP_SERVICE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-
-        val notif = Notification.Builder(this, CHANNEL_ID)
+        val routine = activeRoutineLabel
+        val text = if (routine != null) "Routine: $routine · ทำงานอัตโนมัติ (0 โทเค็น)" else "แคปซูลลอยทำงานอยู่ · แตะเพื่อหยุดหรือออกได้ทุกเมื่อ"
+        return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText("แคปซูลลอยทำงานอยู่ · แตะเพื่อหยุดหรือออกได้ทุกเมื่อ")
+            .setContentText(text)
             .setContentIntent(openIntent)
             .addAction(Notification.Action.Builder(null, "หยุดทำงาน", interruptIntent).build())
             .addAction(Notification.Action.Builder(null, "ออกจากหน้าต่างลอย", stopIntent).build())
             .setOngoing(true)
             .build()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && hasMicPermission()) {
-            try {
-                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-                return
-            } catch (_: Exception) {
-            }
-        }
-        startForeground(NOTIF_ID, notif)
     }
 
     private fun setVoiceLive(enable: Boolean) {
@@ -316,6 +443,11 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = roundedBg("#2610B981", "#10B981", radiusDp = 18f, strokeDp = 1f)
             setOnClickListener {
+                if (activeRoutineLabel != null) {
+                    closeInputDrawer()
+                    stopRoutine(announce = true, clearStore = true)
+                    return@setOnClickListener
+                }
                 if (brain.isRunning()) {
                     closeInputDrawer()
                     brain.interrupt("capsule_badge_stop")
@@ -341,6 +473,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             background = roundedBg("#E11D48", "#FB7185", radiusDp = 16f, strokeDp = 1f)
             setOnClickListener {
                 closeInputDrawer()
+                stopRoutine(announce = true, clearStore = true)
                 brain.interrupt("floating_stop_btn")
             }
         }
@@ -416,7 +549,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             if (txt.isNotEmpty()) {
                 input.setText("")
                 closeInputDrawer()
-                brain.onUserUtterance(txt, isPartial = false)
+                if (!handleRoutineUtterance(txt, isPartial = false)) {
+                    brain.onUserUtterance(txt, isPartial = false)
+                }
             }
         }
         val closeDrawerBtn = pillIconButton("✕") {
@@ -643,22 +778,35 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     override fun onStateChanged(state: BrainState, detail: String) {
         mainHandler.post {
             AppLog.log("State", "$state ${detail.take(80)}")
-            val badge = statusBadge ?: return@post
-            val (title, fg, border) = when (state) {
-                BrainState.LISTENING -> Triple("● กำลังฟัง", "#10B981", "#10B981")
-                BrainState.WORKING -> Triple("● กำลังทำงาน", "#38BDF8", "#38BDF8")
-                BrainState.PLANNING -> Triple("● กำลังตรวจสอบ", "#818CF8", "#818CF8")
-                BrainState.PAUSED -> Triple("● หยุดชั่วคราว", "#F59E0B", "#F59E0B")
-                BrainState.IDLE -> Triple("● พร้อม", "#94A3B8", "#64748B")
-            }
-            badge.text = title
-            badge.setTextColor(Color.parseColor(fg))
-            badge.background = roundedBg("#240F172A", border, radiusDp = 18f, strokeDp = 1f)
-            stopButton?.visibility = if (state == BrainState.WORKING || state == BrainState.PLANNING) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+            lastBrainState = state
+            renderBrainStatus()
+        }
+    }
+
+    private fun renderBrainStatus() {
+        val badge = statusBadge ?: return
+        val routine = activeRoutineLabel
+        if (routine != null && lastBrainState != BrainState.WORKING && lastBrainState != BrainState.PLANNING) {
+            badge.text = "● $routine"
+            badge.setTextColor(Color.parseColor("#38BDF8"))
+            badge.background = roundedBg("#2438BDF8", "#38BDF8", radiusDp = 18f, strokeDp = 1f)
+            stopButton?.visibility = View.VISIBLE
+            return
+        }
+        val (title, fg, border) = when (lastBrainState) {
+            BrainState.LISTENING -> Triple("● กำลังฟัง", "#10B981", "#10B981")
+            BrainState.WORKING -> Triple("● กำลังทำงาน", "#38BDF8", "#38BDF8")
+            BrainState.PLANNING -> Triple("● กำลังตรวจสอบ", "#818CF8", "#818CF8")
+            BrainState.PAUSED -> Triple("● หยุดชั่วคราว", "#F59E0B", "#F59E0B")
+            BrainState.IDLE -> Triple("● พร้อม", "#94A3B8", "#64748B")
+        }
+        badge.text = title
+        badge.setTextColor(Color.parseColor(fg))
+        badge.background = roundedBg("#240F172A", border, radiusDp = 18f, strokeDp = 1f)
+        stopButton?.visibility = if (lastBrainState == BrainState.WORKING || lastBrainState == BrainState.PLANNING) {
+            View.VISIBLE
+        } else {
+            View.GONE
         }
     }
 
