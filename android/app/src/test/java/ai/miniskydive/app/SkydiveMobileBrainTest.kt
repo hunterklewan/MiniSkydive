@@ -20,6 +20,7 @@ import ai.miniskydive.app.brain.RoutineScheduler
 import ai.miniskydive.app.brain.RoutineSpec
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
+import ai.miniskydive.app.brain.ThaiTranscriptNormalizer
 import ai.miniskydive.app.service.VoiceInputController
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -754,6 +755,25 @@ class SkydiveMobileBrainTest {
         )
         assertEquals("click 10 20", GeminiApiClient.extractCandidateText(event))
         assertEquals("", GeminiApiClient.extractCandidateText(JSONObject()))
+    }
+
+    @Test
+    fun testThaiTranscriptNormalizationAndAsrModeDefaults() {
+        // Typhoon ASR writes sara am as นิคหิต + า; normalize to U+0E33 and tidy whitespace.
+        assertEquals("ทำไมจำนำ", ThaiTranscriptNormalizer.normalize("ทําไมจํานํา"))
+        assertEquals("ทำไมจำนำ", ThaiTranscriptNormalizer.normalize("ทํา ไม จํา นํา"))
+        assertEquals("เปิด facebook แล้วเลื่อนจอทุก 1 วินาที", ThaiTranscriptNormalizer.normalize("  เปิด  facebook\nแล้วเลื่อนจอทุก 1 วินาที  "))
+        assertEquals("", ThaiTranscriptNormalizer.normalize("  \n "))
+
+        // Offline Thai Typhoon is the default ear; legacy "local" migrates to it, SenseVoice stays selectable.
+        assertEquals("local_th", AgentSettings().asrMode)
+        assertEquals("local_th", AppPreferences.normalizeAsrMode(null))
+        assertEquals("local_th", AppPreferences.normalizeAsrMode("local"))
+        assertEquals("local_th", AppPreferences.normalizeAsrMode("local_th"))
+        assertEquals("sensevoice", AppPreferences.normalizeAsrMode("sensevoice"))
+        assertEquals("gemini", AppPreferences.normalizeAsrMode("gemini"))
+        assertEquals("remote", AppPreferences.normalizeAsrMode("remote"))
+        assertEquals("local_th", AppPreferences.normalizeAsrMode("bogus"))
     }
 
     @Test

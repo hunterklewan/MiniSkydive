@@ -1,6 +1,6 @@
 # Android Gemini Live + 50k Context + Shizuku + Thai UI (fork notes)
 
-This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.5-gemini-live`):
+This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.6-gemini-live`):
 
 ## 1. Gemini Live transport (`brain/GeminiLiveClient.kt`)
 
@@ -37,15 +37,24 @@ This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with
 - Main UI, floating capsule controls, notifications, voice errors, status messages, accessibility service description, and instant stop/exit/clear phrases are localized to Thai. Existing Chinese/English phrases remain supported.
 - API Key hint is `AIza... หรือ sk-...` (Google AI Studio keys `AIza...` work in Gemini Live mode).
 - Thai early-action handling: Thai prefixes (`เปิด`, `กลับ`, `เลื่อนลง`, `ปัดขึ้น`, ...) and politeness particles (`ครับ`, `ค่ะ`, `นะ`, `หน่อย`, ...) are understood.
-- Important: the bundled offline SenseVoice-Small model supports Chinese/English/Japanese/Korean/Cantonese only, **not Thai**. For Thai voice commands choose **Gemini API (ใช้คีย์ LLM เดียวกัน รองรับภาษาไทย)** to reuse your Gemini key, or choose **API รู้จำเสียงภายนอก** with an endpoint that supports Thai. The app UI, typed commands, and Gemini Live text/screenshot actions work with Thai regardless.
+- Since 0.2.6 the APK embeds **Typhoon ASR Real-Time ONNX int8** (`juti-ai/typhoon-asr-realtime-onnx`, CC BY 4.0, 115M-parameter FastConformer transducer) for offline Thai speech recognition with zero quota usage. The default ASR mode is `local_th` (**ออฟไลน์ไทย (Typhoon)**); legacy saved `local` migrates to `local_th`.
+- The bundled offline SenseVoice-Small model (`asrMode = "sensevoice"`) supports Chinese/English/Japanese/Korean/Cantonese only, **not Thai**. Network alternatives remain **Gemini API (ใช้คีย์ LLM เดียวกัน รองรับภาษาไทย)** (`asrMode = "gemini"`) and **API รู้จำเสียงภายนอก** (`asrMode = "remote"`).
 
 ## Build
 
-GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the sherpa-onnx AAR plus bundled offline speech models (`assets/models/silero_vad.onnx`, `assets/models/sensevoice/model.int8.onnx`, `assets/models/sensevoice/tokens.txt`), runs `gradle :app:testDebugUnitTest :app:assembleDebug`, verifies those files are inside the APK, and uploads `miniskydive-gemini-live-debug-apk` (debug package suffix `.debug`, installable side-by-side with upstream release).
+GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the sherpa-onnx AAR plus bundled offline speech models (`assets/models/silero_vad.onnx`, `assets/models/sensevoice/model.int8.onnx`, `assets/models/sensevoice/tokens.txt`, and the embedded Thai model `assets/models/typhoon/{encoder.int8.onnx,decoder.int8.onnx,joiner.int8.onnx,tokens.txt}`), runs `gradle :app:testDebugUnitTest :app:assembleDebug`, verifies those files are inside the APK, and uploads `miniskydive-gemini-live-debug-apk` (debug package suffix `.debug`, installable side-by-side with upstream release).
 
 ## 0.2.1 fix
 
 `0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
+
+## 0.2.6 changes (Phase 3a — embedded offline Thai ASR)
+
+- **Embedded Typhoon Thai ASR**: bundled `Typhoon ASR Real-Time ONNX int8` (`juti-ai/typhoon-asr-realtime-onnx`, derived from `typhoon-ai/typhoon-asr-realtime` by SCB 10X, CC BY 4.0). Four files (~138 MB total: `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx`, `tokens.txt`) live under `android/app/src/main/assets/models/typhoon/` and are verified in the APK by CI. Works fully offline with the existing bundled Silero VAD — no API key and zero quota usage for speech-to-text.
+- **New default ASR mode `local_th`** (`LocalSpeechEngine` + `VoiceInputController`): radio **ออฟไลน์ไทย (Typhoon) — แนะนำ ใช้ฟรี ไม่ใช้ API**. Legacy saved `asrMode = "local"` is migrated to `local_th`; SenseVoice remains selectable as `sensevoice` (**ออฟไลน์หลายภาษา (SenseVoice)**). Gemini API (`gemini`) and external endpoint (`remote`) modes still work. Recognizers are loaded lazily (only the selected offline model is kept in memory).
+- **Thai text normalization** (`ThaiTranscriptNormalizer`): repairs Typhoon's decomposed sara am (U+0E4D + U+0E32 → U+0E33) and tidies whitespace before passing the transcript to routine/brain parsers.
+- **Diagnostics**: `VoiceInputController` logs ASR mode, audio duration, transcript previews, and errors via `AppLog`; main screen note includes CC BY 4.0 attribution.
+- Release `0.2.6-gemini-live` (versionCode 8). APK grows by ~138 MB because the Thai model is embedded.
 
 ## 0.2.5 changes (Phase 2 — local persistent routines)
 

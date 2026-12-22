@@ -81,7 +81,8 @@ class MainActivity : AppCompatActivity() {
         private const val SHIZUKU_REQUEST_CODE = 2025
     }
 
-    private lateinit var asrLocalRadio: RadioButton
+    private lateinit var asrThaiRadio: RadioButton
+    private lateinit var asrSenseVoiceRadio: RadioButton
     private lateinit var asrRemoteRadio: RadioButton
     private lateinit var asrGeminiRadio: RadioButton
     private lateinit var asrUrlRow: View
@@ -353,9 +354,15 @@ class MainActivity : AppCompatActivity() {
         val radioGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
         }
-        asrLocalRadio = RadioButton(this).apply {
+        asrThaiRadio = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "รู้จำเสียงในเครื่อง (SenseVoice)"
+            text = "ออฟไลน์ไทย (Typhoon) — แนะนำ ใช้ฟรี ไม่ใช้ API"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        }
+        asrSenseVoiceRadio = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "ออฟไลน์หลายภาษา (SenseVoice: จีน/อังกฤษ/ญี่ปุ่น/เกาหลี/กวางตุ้ง)"
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
@@ -371,9 +378,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
-        radioGroup.addView(asrLocalRadio)
-        radioGroup.addView(asrRemoteRadio)
+        radioGroup.addView(asrThaiRadio)
+        radioGroup.addView(asrSenseVoiceRadio)
         radioGroup.addView(asrGeminiRadio)
+        radioGroup.addView(asrRemoteRadio)
         asrCard.addView(radioGroup)
 
         remoteAsrBox = LinearLayout(this).apply {
@@ -395,15 +403,22 @@ class MainActivity : AppCompatActivity() {
             val mode = when (checkedId) {
                 asrRemoteRadio.id -> "remote"
                 asrGeminiRadio.id -> "gemini"
-                else -> "local"
+                asrSenseVoiceRadio.id -> "sensevoice"
+                else -> "local_th"
             }
             applyAsrModeUi(mode)
         }
         asrCard.addView(TextView(this).apply {
-            text = "หมายเหตุ: SenseVoice ในเครื่องรองรับ จีน/อังกฤษ/ญี่ปุ่น/เกาหลี/กวางตุ้ง แต่ไม่รองรับเสียงภาษาไทย — ถ้าต้องพูดภาษาไทยให้เลือก Gemini API (ใช้คีย์ LLM) หรือ API ภายนอก"
+            text = "หมายเหตุ: Typhoon ฝังโมเดลไว้ในแอปแล้ว ถอดเสียงไทยออฟไลน์ ใช้โควตา 0 (ไม่ต้องต่อเน็ต/ไม่ใช้ API Key) · SenseVoice รองรับ จีน/อังกฤษ/ญี่ปุ่น/เกาหลี/กวางตุ้ง แต่ไม่รองรับภาษาไทย · Gemini API ใช้คีย์ LLM เดิมและกินโควตา"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(0, dp(8), 0, 0)
+        })
+        asrCard.addView(TextView(this).apply {
+            text = "โมเดล Typhoon ASR Real-Time ONNX (juti-ai / SCB 10X) สัญญาอนุญาต CC BY 4.0"
+            setTextColor(Color.parseColor("#64748B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(0, dp(4), 0, 0)
         })
         root.addView(asrCard, cardParams())
 
@@ -472,7 +487,7 @@ class MainActivity : AppCompatActivity() {
         asrUrlField.setText(s.asrEndpoint)
         asrModelField.setText(s.asrModel)
         asrKeyField.setText(s.asrApiKey)
-        when (s.asrMode) {
+        when (AppPreferences.normalizeAsrMode(s.asrMode)) {
             "gemini" -> {
                 asrGeminiRadio.isChecked = true
                 applyAsrModeUi("gemini")
@@ -481,9 +496,13 @@ class MainActivity : AppCompatActivity() {
                 asrRemoteRadio.isChecked = true
                 applyAsrModeUi("remote")
             }
+            "sensevoice" -> {
+                asrSenseVoiceRadio.isChecked = true
+                applyAsrModeUi("sensevoice")
+            }
             else -> {
-                asrLocalRadio.isChecked = true
-                applyAsrModeUi("local")
+                asrThaiRadio.isChecked = true
+                applyAsrModeUi("local_th")
             }
         }
     }
@@ -509,7 +528,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyAsrModeUi(mode: String) {
-        remoteAsrBox.visibility = if (mode == "local") View.GONE else View.VISIBLE
+        val localOffline = mode == "local_th" || mode == "sensevoice" || mode == "local"
+        remoteAsrBox.visibility = if (localOffline) View.GONE else View.VISIBLE
         val gemini = mode == "gemini"
         asrUrlRow.visibility = if (gemini) View.GONE else View.VISIBLE
         asrKeyRow.visibility = if (gemini) View.GONE else View.VISIBLE
@@ -535,9 +555,11 @@ class MainActivity : AppCompatActivity() {
             llmModel = AppPreferences.sanitizeAsciiField(llmModelField.text?.toString().orEmpty()),
             llmApiKey = AppPreferences.sanitizeAsciiField(llmKeyField.text?.toString().orEmpty()),
             asrMode = when {
+                asrThaiRadio.isChecked -> "local_th"
+                asrSenseVoiceRadio.isChecked -> "sensevoice"
                 asrGeminiRadio.isChecked -> "gemini"
                 asrRemoteRadio.isChecked -> "remote"
-                else -> "local"
+                else -> "local_th"
             },
             asrEndpoint = AppPreferences.sanitizeAsciiField(asrUrlField.text?.toString().orEmpty()),
             asrModel = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty()),

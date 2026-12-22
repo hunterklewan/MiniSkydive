@@ -1,6 +1,7 @@
 package ai.miniskydive.app.service
 
 import ai.miniskydive.app.brain.AgentSettings
+import ai.miniskydive.app.brain.AppLog
 import ai.miniskydive.app.brain.LlmTransport
 import ai.miniskydive.app.brain.LocalSpeechEngine
 import android.annotation.SuppressLint
@@ -50,8 +51,15 @@ class VoiceInputController(
     fun prewarmAsync() {
         scope.launch {
             try {
-                localSpeech.ensureInitialized()
+                val cfg = settingsProvider()
+                when (cfg.asrMode) {
+                    "local_th", "local" -> localSpeech.ensureInitialized(useThai = true)
+                    "sensevoice" -> localSpeech.ensureInitialized(useThai = false)
+                    else -> localSpeech.ensureVadInitialized()
+                }
+                AppLog.log("ASR", "offline speech prewarm ok mode=${cfg.asrMode}")
             } catch (e: Throwable) {
+                AppLog.log("ASR", "prewarm failed: ${e.message ?: e.javaClass.simpleName}")
                 onStatusError("โหลดโมเดลเสียงออฟไลน์ไม่สำเร็จ: ${e.message ?: "unknown"}")
             }
         }
@@ -67,9 +75,15 @@ class VoiceInputController(
         val sessionScope = CoroutineScope(activeSession + Dispatchers.IO)
         captureJob = sessionScope.launch {
             try {
-                localSpeech.ensureInitialized()
+                val cfg = settingsProvider()
+                when (cfg.asrMode) {
+                    "local_th", "local" -> localSpeech.ensureInitialized(useThai = true)
+                    "sensevoice" -> localSpeech.ensureInitialized(useThai = false)
+                    else -> localSpeech.ensureVadInitialized()
+                }
                 localSpeech.resetVad()
             } catch (e: Throwable) {
+                AppLog.log("ASR", "speech init failed: ${e.message ?: e.javaClass.simpleName}")
                 onStatusError("เริ่มต้นระบบเสียงออฟไลน์ผิดพลาด: ${e.message ?: "unknown"}")
                 return@launch
             }
@@ -248,18 +262,23 @@ class VoiceInputController(
             if (!listeningEnabled.get()) return@launch
             val cfg = settingsProvider()
             try {
-                val text = if (cfg.asrMode == "gemini" || (cfg.asrMode == "remote" && cfg.asrEndpoint.isNotBlank())) {
-                    val pcm = floatsToPcm16Le(samples)
-                    transport.transcribeWav(cfg, pcm, sampleRate)
-                } else {
-                    localSpeech.decodeFloatSamples(samples, sampleRate)
+                val text = when {
+                    cfg.asrMode == "gemini" || (cfg.asrMode == "remote" && cfg.asrEndpoint.isNotBlank()) -> {
+                        val pcm = floatsToPcm16Le(samples)
+                        transport.transcribeWav(cfg, pcm, sampleRate)
+                    }
+                    cfg.asrMode == "sensevoice" -> localSpeech.decodeFloatSamples(samples, sampleRate, useThai = false)
+                    else -> localSpeech.decodeFloatSamples(samples, sampleRate, useThai = true)
                 }
                 if (!listeningEnabled.get() || !isActive) return@launch
                 val cleaned = text.trim()
+                val audioMs = samples.size * 1000L / sampleRate.coerceAtLeast(1)
+                AppLog.log("ASR", "mode=${cfg.asrMode} audio=${audioMs}ms -> ${cleaned.take(120)}")
                 if (cleaned.isNotEmpty() && !isVoiceFiller(cleaned)) {
                     onTranscript(cleaned, false)
                 }
             } catch (e: Exception) {
+                AppLog.log("ASR", "error mode=${cfg.asrMode}: ${e.message ?: e.javaClass.simpleName}")
                 if (listeningEnabled.get() && isActive) {
                     onStatusError("รู้จำเสียงผิดพลาด: ${(e.message ?: "unknown").take(90)}")
                 }

@@ -20,7 +20,7 @@ jobs:
   android:
     name: Android Build, Tests & Debug APK
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
 
@@ -55,17 +55,17 @@ jobs:
           fi
           cp "$AAR_CACHE" android/app/libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar
 
-      - name: Cache offline speech models (Silero VAD + SenseVoice-Small int8)
+      - name: Cache offline speech models (Silero VAD + SenseVoice-Small int8 + Typhoon Thai int8)
         uses: actions/cache@v4
         with:
           path: ~/.cache/miniskydive-models
-          key: miniskydive-models-silero-v1-sensevoice-int8-v1
+          key: miniskydive-models-silero-v1-sensevoice-int8-v1-typhoon-th-int8-v1
 
-      - name: Stage bundled offline VAD & ASR models
+      - name: Stage bundled offline VAD & ASR models (Thai Typhoon + SenseVoice)
         run: |
           MODEL_CACHE=~/.cache/miniskydive-models
           ASSET_DIR=android/app/src/main/assets/models
-          mkdir -p "$MODEL_CACHE/sensevoice" "$ASSET_DIR/sensevoice"
+          mkdir -p "$MODEL_CACHE/sensevoice" "$MODEL_CACHE/typhoon" "$ASSET_DIR/sensevoice" "$ASSET_DIR/typhoon"
           SILERO="$MODEL_CACHE/silero_vad.onnx"
           if [ ! -s "$SILERO" ]; then
             curl -fL --retry 4 -o "$SILERO.part" \
@@ -82,7 +82,17 @@ jobs:
             fi
             cp "$dst" "$ASSET_DIR/sensevoice/$fname"
           done
-          ls -lh "$ASSET_DIR/silero_vad.onnx" "$ASSET_DIR/sensevoice/"
+          # Embedded offline Thai ASR: Typhoon ASR Real-Time ONNX int8 (CC BY 4.0, juti-ai / SCB 10X)
+          for fname in encoder.int8.onnx decoder.int8.onnx joiner.int8.onnx tokens.txt; do
+            dst="$MODEL_CACHE/typhoon/$fname"
+            if [ ! -s "$dst" ]; then
+              curl -fL --retry 5 --retry-delay 3 --retry-all-errors -o "$dst.part" \
+                "https://huggingface.co/juti-ai/typhoon-asr-realtime-onnx/resolve/main/$fname"
+              mv "$dst.part" "$dst"
+            fi
+            cp "$dst" "$ASSET_DIR/typhoon/$fname"
+          done
+          ls -lh "$ASSET_DIR/silero_vad.onnx" "$ASSET_DIR/sensevoice/" "$ASSET_DIR/typhoon/"
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
@@ -101,7 +111,11 @@ jobs:
             "lib/arm64-v8a/libsherpa-onnx-jni.so" \
             "assets/models/silero_vad.onnx" \
             "assets/models/sensevoice/model.int8.onnx" \
-            "assets/models/sensevoice/tokens.txt"; do
+            "assets/models/sensevoice/tokens.txt" \
+            "assets/models/typhoon/encoder.int8.onnx" \
+            "assets/models/typhoon/decoder.int8.onnx" \
+            "assets/models/typhoon/joiner.int8.onnx" \
+            "assets/models/typhoon/tokens.txt"; do
             grep -q "$entry" /tmp/apk-toc.txt || { echo "Missing in APK: $entry"; exit 1; }
           done
 

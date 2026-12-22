@@ -7,7 +7,9 @@ data class AgentSettings(
     val llmBaseUrl: String = "https://api.openai.com/v1",
     val llmModel: String = "gpt-4o",
     val llmApiKey: String = "",
-    val asrMode: String = "local", // "local" (bundled offline SenseVoice) | "remote" (OpenAI-compatible ASR)
+    // "local_th" (bundled offline Thai Typhoon) | "sensevoice" (bundled offline multilingual SenseVoice)
+    // | "gemini" (Gemini API with same LLM key) | "remote" (external OpenAI-compatible ASR)
+    val asrMode: String = "local_th",
     val asrEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions",
     val asrModel: String = "FunAudioLLM/SenseVoiceSmall",
     val asrApiKey: String = "",
@@ -24,7 +26,9 @@ class AppPreferences(context: Context) {
         context.applicationContext.getSharedPreferences("miniskydive_prefs", Context.MODE_PRIVATE)
 
     fun load(): AgentSettings {
-        val asrMode = prefs.getString("asr_mode", "local") ?: "local"
+        // v0.2.6: legacy stored "local" now means the bundled Thai Typhoon model (default);
+        // the old multilingual SenseVoice model remains selectable as "sensevoice".
+        val asrMode = normalizeAsrMode(prefs.getString("asr_mode", null))
         val rawAsrModel = sanitizeAsciiField(prefs.getString("asr_model", "FunAudioLLM/SenseVoiceSmall") ?: "FunAudioLLM/SenseVoiceSmall")
         // gemini-2.5-flash is deprecated and silently routed to 3.5 Flash-Lite; migrate the old saved default.
         val asrModel = if (asrMode == "gemini" && (rawAsrModel.isBlank() || rawAsrModel == "gemini-2.5-flash")) {
@@ -62,7 +66,7 @@ class AppPreferences(context: Context) {
             .putString("llm_base_url", sanitizeAsciiField(s.llmBaseUrl).trimEnd('/'))
             .putString("llm_model", sanitizeAsciiField(s.llmModel))
             .putString("llm_api_key", sanitizeAsciiField(s.llmApiKey))
-            .putString("asr_mode", s.asrMode.trim())
+            .putString("asr_mode", normalizeAsrMode(s.asrMode))
             .putString("asr_endpoint", sanitizeAsciiField(s.asrEndpoint))
             .putString("asr_model", sanitizeAsciiField(s.asrModel))
             .putString("asr_api_key", sanitizeAsciiField(s.asrApiKey))
@@ -81,6 +85,14 @@ class AppPreferences(context: Context) {
 
         fun normalizeLlmMode(raw: String?): String =
             if (raw?.trim()?.lowercase() == "gemini_live") "gemini_live" else "openai"
+
+        fun normalizeAsrMode(raw: String?): String = when (raw?.trim()?.lowercase()) {
+            "local_th", "local", "thai" -> "local_th"
+            "sensevoice" -> "sensevoice"
+            "gemini" -> "gemini"
+            "remote" -> "remote"
+            else -> "local_th"
+        }
 
         /** Convert Chinese/mobile IME smart dashes (`–`, `—`, `－`) to ASCII `-` and strip non-ASCII/invisible chars. */
         fun sanitizeAsciiField(raw: String): String =
