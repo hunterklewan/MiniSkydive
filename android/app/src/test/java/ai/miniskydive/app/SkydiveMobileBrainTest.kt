@@ -331,7 +331,7 @@ class SkydiveMobileBrainTest {
         brain.onUserUtterance("清除墨迹")
         assertTrue(overlays.contains("clear"))
         brain.onUserUtterance("停下")
-        assertTrue(spoken.last().contains("已停止"))
+        assertTrue(spoken.last().contains("หยุด"))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -576,6 +576,46 @@ class SkydiveMobileBrainTest {
         assertEquals("model", turns.getJSONObject(1).getString("role"))
         assertEquals("user", turns.getJSONObject(2).getString("role"))
         assertEquals(2, turns.getJSONObject(2).getJSONArray("parts").length())
+    }
+
+    @Test
+    fun testThaiLocalizationAndEarlyIntent() {
+        assertTrue(ActionParser.matchInstantStop("หยุด"))
+        assertTrue(ActionParser.matchInstantStop("หยุดทำงาน!"))
+        assertTrue(ActionParser.matchInstantExit("ออกจากหน้าต่างลอย"))
+        assertFalse(ActionParser.matchInstantStop("หยุดเพลง"))
+        assertEquals("clear", ActionParser.matchInstantClear("ล้างภาพวาด")?.verb)
+
+        assertTrue(VoiceInputController.isVoiceFiller("อืม"))
+        assertFalse(VoiceInputController.isVoiceFiller("เปิดไลน์"))
+        assertFalse(VoiceInputController.isVoiceFiller("สวัสดี"))
+
+        assertTrue(SkydiveMobileBrain.qualifiesForEarlyPartialLaunch("เปิดไลน์"))
+        val early = SkydiveMobileBrain.normalizeIntent("เปิดไลน์")
+        val finalIntent = SkydiveMobileBrain.normalizeIntent("เปิดไลน์ครับ")
+        assertTrue(SkydiveMobileBrain.isSameEarlyIntent(early, finalIntent))
+    }
+
+    @Test
+    fun testGeminiLiveAudioOutputSetupForGemini4() {
+        val client = GeminiLiveClient()
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "sys"))
+            .put(JSONObject().put("role", "user").put("content", "hello"))
+
+        val setup = client.buildSetup("gemini-4-live", messages).getJSONObject("setup")
+        assertEquals("AUDIO", setup.getJSONObject("generationConfig").getJSONArray("responseModalities").getString(0))
+        assertTrue(setup.has("outputAudioTranscription"))
+        assertTrue(GeminiLiveClient.modelNeedsAudioOutput("gemini-4-live"))
+        assertTrue(GeminiLiveClient.modelNeedsAudioOutput("models/gemini-live-1"))
+        assertTrue(GeminiLiveClient.modelNeedsAudioOutput("gemini-2.5-flash-native-audio-preview"))
+        assertFalse(GeminiLiveClient.modelNeedsAudioOutput("gemini-2.0-flash-live-001"))
+        assertTrue(
+            GeminiLiveClient.isResponseModalityError(
+                "The requested combination of response modalities (TEXT) is not supported by the model."
+            )
+        )
+        assertFalse(GeminiLiveClient.isResponseModalityError("connection failed"))
     }
 
     @Test

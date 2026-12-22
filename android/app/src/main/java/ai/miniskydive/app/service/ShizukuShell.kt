@@ -82,6 +82,28 @@ object ShizukuShell {
         ShellResult(process.exitValue(), stdoutRef.get(), stderrRef.get())
     }.getOrNull()
 
+    /**
+     * Enable this app's AccessibilityService through privileged shell settings, matching how the
+     * user would toggle it in Settings. Returns true only when the service was already or is now
+     * present in enabled_accessibility_services and accessibility_enabled is 1.
+     */
+    fun enableAccessibilityService(component: String): Boolean {
+        if (component.isBlank() || !isAuthorized()) return false
+        val current = exec("settings get secure enabled_accessibility_services")?.outText?.trim().orEmpty()
+        val existing = if (current.isBlank() || current == "null") {
+            emptyList()
+        } else {
+            current.split(':').map { it.trim() }.filter { it.isNotEmpty() }
+        }
+        val lower = component.lowercase()
+        val merged = if (existing.any { it.lowercase() == lower }) existing else existing + component
+        val putServices = exec("settings put secure enabled_accessibility_services ${shQuote(merged.joinToString(":"))}")
+        val putEnabled = exec("settings put secure accessibility_enabled 1")
+        if (putServices?.code != 0 || putEnabled?.code != 0) return false
+        val verify = exec("settings get secure enabled_accessibility_services")?.outText.orEmpty()
+        return verify.split(':').any { it.trim().equals(component, ignoreCase = true) }
+    }
+
     private fun shQuote(raw: String): String = "'" + raw.replace("'", "'\\''") + "'"
 
     private fun physicalSize(snapshot: ScreenSnapshot?): Pair<Int, Int> {

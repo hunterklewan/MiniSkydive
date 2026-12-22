@@ -89,7 +89,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             onTranscript = { text, isPartial ->
                 mainHandler.post {
                     if (!isRunningService || !brain.isLiveListening()) return@post
-                    showFloatingBubble("语音: $text", autoHideMs = 4500L)
+                    showFloatingBubble("เสียง: $text", autoHideMs = 4500L)
                     brain.onUserUtterance(text, isPartial = isPartial)
                 }
             },
@@ -168,7 +168,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "MiniSkydive 实时语音助手",
+            "ผู้ช่วยเสียงเรียลไทม์ MiniSkydive",
             NotificationManager.IMPORTANCE_LOW
         )
         nm.createNotificationChannel(channel)
@@ -195,10 +195,10 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         val notif = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText("悬浮胶囊运行中 · 点击可随时停止或退出")
+            .setContentText("แคปซูลลอยทำงานอยู่ · แตะเพื่อหยุดหรือออกได้ทุกเมื่อ")
             .setContentIntent(openIntent)
-            .addAction(Notification.Action.Builder(null, "停止操作", interruptIntent).build())
-            .addAction(Notification.Action.Builder(null, "退出悬浮窗", stopIntent).build())
+            .addAction(Notification.Action.Builder(null, "หยุดทำงาน", interruptIntent).build())
+            .addAction(Notification.Action.Builder(null, "ออกจากหน้าต่างลอย", stopIntent).build())
             .setOngoing(true)
             .build()
 
@@ -215,7 +215,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private fun setVoiceLive(enable: Boolean) {
         if (enable && !hasMicPermission()) {
             brain.setLiveListening(false)
-            showFloatingBubble("请先在 MiniSkydive 主界面授予麦克风权限", autoHideMs = 5000L)
+            showFloatingBubble("กรุณาอนุญาตไมโครโฟนในหน้าหลัก MiniSkydive", autoHideMs = 5000L)
             return
         }
         brain.setLiveListening(enable)
@@ -295,7 +295,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         }
 
         val badge = TextView(this).apply {
-            text = "● 聆听中"
+            text = "● กำลังฟัง"
             setTextColor(Color.parseColor("#10B981"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             paint.isFakeBoldText = true
@@ -318,7 +318,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         statusBadge = badge
 
         val stopBtn = TextView(this).apply {
-            text = "■ 停止"
+            text = "■ หยุด"
             visibility = View.GONE
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -387,7 +387,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             background = roundedBg("#F2111827", "#38BDF8", radiusDp = 16f, strokeDp = 1.2f)
         }
         val input = EditText(this).apply {
-            hint = "输入指令…"
+            hint = "ใส่คำสั่ง…"
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
@@ -397,7 +397,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         promptInput = input
         box.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-        val sendBtn = pillIconButton("发送") {
+        val sendBtn = pillIconButton("ส่ง") {
             val txt = input.text?.toString()?.trim().orEmpty()
             if (txt.isNotEmpty()) {
                 input.setText("")
@@ -569,11 +569,11 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         mainHandler.post {
             val badge = statusBadge ?: return@post
             val (title, fg, border) = when (state) {
-                BrainState.LISTENING -> Triple("● 聆听中", "#10B981", "#10B981")
-                BrainState.WORKING -> Triple("● 执行中", "#38BDF8", "#38BDF8")
-                BrainState.PLANNING -> Triple("● 验证中", "#818CF8", "#818CF8")
-                BrainState.PAUSED -> Triple("● 已暂停", "#F59E0B", "#F59E0B")
-                BrainState.IDLE -> Triple("● 就绪", "#94A3B8", "#64748B")
+                BrainState.LISTENING -> Triple("● กำลังฟัง", "#10B981", "#10B981")
+                BrainState.WORKING -> Triple("● กำลังทำงาน", "#38BDF8", "#38BDF8")
+                BrainState.PLANNING -> Triple("● กำลังตรวจสอบ", "#818CF8", "#818CF8")
+                BrainState.PAUSED -> Triple("● หยุดชั่วคราว", "#F59E0B", "#F59E0B")
+                BrainState.IDLE -> Triple("● พร้อม", "#94A3B8", "#64748B")
             }
             badge.text = title
             badge.setTextColor(Color.parseColor(fg))

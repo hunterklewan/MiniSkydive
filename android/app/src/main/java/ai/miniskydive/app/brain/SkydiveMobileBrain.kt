@@ -63,7 +63,7 @@ class SkydiveMobileBrain(
         if (!isRunning()) {
             bridge.onStateChanged(
                 if (enabled) BrainState.LISTENING else BrainState.PAUSED,
-                if (enabled) "正在聆听指令…" else "已暂停"
+                if (enabled) "กำลังฟังคำสั่ง…" else "หยุดชั่วคราว"
             )
         }
     }
@@ -87,7 +87,7 @@ class SkydiveMobileBrain(
         if (!isShutdown.get()) {
             bridge.onStateChanged(
                 if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
-                if (silent) "" else "已打断"
+                if (silent) "" else "ขัดจังหวะแล้ว"
             )
         }
     }
@@ -115,7 +115,7 @@ class SkydiveMobileBrain(
         if (ActionParser.matchInstantStop(text)) {
             interrupt(reason = "voice_stop")
             if (!isPartial) {
-                bridge.onAssistantSay("已停止当前操作")
+                bridge.onAssistantSay("หยุดการทำงานปัจจุบันแล้ว")
             }
             return null
         }
@@ -124,7 +124,7 @@ class SkydiveMobileBrain(
         ActionParser.matchInstantClear(text)?.let { clearCmd ->
             bridge.onOverlayCommand(clearCmd, null)
             if (!isPartial) {
-                bridge.onAssistantSay("已清除屏幕标注")
+                bridge.onAssistantSay("ล้างคำอธิบายบนหน้าจอแล้ว")
             }
             return null
         }
@@ -162,11 +162,11 @@ class SkydiveMobileBrain(
                 if (!coroutineContext.isActive || runGeneration.get() != myGen || isShutdown.get()) {
                     return@launch
                 }
-                val msg = (e.message ?: "请求失败").take(140)
-                bridge.onAssistantSay("调用模型出错：$msg")
+                val msg = (e.message ?: "คำขอล้มเหลว").take(140)
+                bridge.onAssistantSay("เรียกโมเดลผิดพลาด: $msg")
                 bridge.onStateChanged(
                     if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
-                    "错误"
+                    "ข้อผิดพลาด"
                 )
             } finally {
                 if (activeJob === coroutineContext[Job]) {
@@ -183,13 +183,13 @@ class SkydiveMobileBrain(
         val geminiLive = AppPreferences.normalizeLlmMode(settings.llmMode) == "gemini_live"
         if (geminiLive) {
             if (AppPreferences.sanitizeAsciiField(settings.llmApiKey).isBlank()) {
-                bridge.onAssistantSay("请先在 MiniSkydive 设置中填写 Gemini Live 的 API Key 与模型名称")
-                bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "未配置 Gemini Live")
+                bridge.onAssistantSay("กรุณากรอก API Key และชื่อโมเดล Gemini Live ในการตั้งค่า MiniSkydive")
+                bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "ยังไม่ได้ตั้งค่า Gemini Live")
                 return
             }
         } else if (settings.llmBaseUrl.isBlank()) {
-            bridge.onAssistantSay("请先在 MiniSkydive 设置中填写模型 Base URL 与 API Key")
-            bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "未配置模型")
+            bridge.onAssistantSay("กรุณากรอก Base URL และ API Key ของโมเดลในการตั้งค่า MiniSkydive")
+            bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "ยังไม่ได้ตั้งค่าโมเดล")
             return
         }
 
@@ -208,8 +208,8 @@ class SkydiveMobileBrain(
             val rawSnap = bridge.captureScreen()
             if (runGeneration.get() != myGen || isShutdown.get()) return
             if (rawSnap == null) {
-                bridge.onAssistantSay("无法截取当前屏幕，请先开启 MiniSkydive 无障碍控屏服务或授权 Shizuku")
-                bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "需要截屏权限")
+                bridge.onAssistantSay("ไม่สามารถจับภาพหน้าจอได้ กรุณาเปิดบริการ Accessibility ของ MiniSkydive หรืออนุญาต Shizuku")
+                bridge.onStateChanged(if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE, "ต้องมีสิทธิ์จับภาพหน้าจอ")
                 return
             }
 
@@ -414,7 +414,7 @@ class SkydiveMobileBrain(
             if (needSlowReflection && totalSteps < maxSteps) {
                 kotlin.coroutines.coroutineContext.ensureActive()
                 if (runGeneration.get() != myGen || isShutdown.get()) return
-                bridge.onStateChanged(BrainState.PLANNING, "正在验证执行结果…")
+                bridge.onStateChanged(BrainState.PLANNING, "กำลังตรวจสอบผลการทำงาน…")
                 val verifySnap = bridge.captureScreen() ?: rawSnap
                 if (runGeneration.get() != myGen || isShutdown.get()) return
                 val verifyAnnotated = applyCrosshairIfNeeded(verifySnap, lastExecutedCmd)
@@ -438,7 +438,7 @@ class SkydiveMobileBrain(
                 if (decision.taskCompleted) {
                     if (spokenTextsInTurn.isEmpty()) {
                         val doneText = sawDoneCmd?.text?.trim().orEmpty()
-                        bridge.onAssistantSay(doneText.ifEmpty { "已完成：$goal" })
+                        bridge.onAssistantSay(doneText.ifEmpty { "เสร็จแล้ว: $goal" })
                     }
                     break
                 }
@@ -455,7 +455,7 @@ class SkydiveMobileBrain(
         if (runGeneration.get() == myGen && !isShutdown.get()) {
             bridge.onStateChanged(
                 if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
-                if (liveListening.get()) "正在聆听指令…" else "就绪"
+                if (liveListening.get()) "กำลังฟังคำสั่ง…" else "พร้อม"
             )
         }
     }
@@ -500,6 +500,7 @@ class SkydiveMobileBrain(
     companion object {
         private const val MAX_FAST_BURST = 6
         private val EARLY_ACTION_PREFIXES = listOf(
+            "เปิด", "เปิดแอป", "เปิดแอพ", "กลับ", "ไปหน้าแรก", "เลื่อนลง", "เลื่อนขึ้น", "ปัดลง", "ปัดขึ้น",
             "打开", "启动", "切换到", "返回", "回到桌面", "回桌面", "往下滑", "向下滑", "往上滑", "向上滑",
             "open ", "launch ", "go home", "go back", "scroll down", "scroll up"
         )
@@ -517,9 +518,9 @@ class SkydiveMobileBrain(
         fun isSameEarlyIntent(earlyNorm: String, finalNorm: String): Boolean {
             if (earlyNorm == finalNorm) return true
             // e.g. partial "打开微信" -> final "打开微信吧" / "打开微信。"
-            if (finalNorm.startsWith(earlyNorm) && (finalNorm.length - earlyNorm.length) <= 3) {
+            if (finalNorm.startsWith(earlyNorm) && (finalNorm.length - earlyNorm.length) <= 5) {
                 val suffix = finalNorm.removePrefix(earlyNorm)
-                if (suffix in setOf("吧", "啊", "呢", "呀", "哦", "呗", "please")) return true
+                if (suffix in setOf("吧", "啊", "呢", "呀", "哦", "呗", "please", "ครับ", "ค่ะ", "นะ", "หน่อย", "ด้วย", "เถอะ", "สิ")) return true
             }
             return false
         }

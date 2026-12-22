@@ -1,18 +1,20 @@
-# Android Gemini Live + 50k Context + Shizuku (fork notes)
+# Android Gemini Live + 50k Context + Shizuku + Thai UI (fork notes)
 
-This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with three additions:
+This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.2-gemini-live`):
 
 ## 1. Gemini Live transport (`brain/GeminiLiveClient.kt`)
 
-- Select **Gemini Live（WebSocket 实时接口）** under 模型配置 in the app.
-- Model name is configurable (default `gemini-2.0-flash-live-001`); enter any Gemini Live model your API key can access.
+- Select **Gemini Live (WebSocket เรียลไทม์)** under ตั้งค่าโมเดล in the app.
+- Model name is configurable (default `gemini-4-live`); enter any Gemini Live model your API key can access. Examples: `gemini-4-live`, `gemini-live-1`, or legacy text-capable `gemini-2.0-flash-live-001`.
 - Connects to Google `BidiGenerateContent` over OkHttp WebSocket, sends `setup` with:
-  - `generationConfig.responseModalities = ["TEXT"]`, `temperature = 0.2`
+  - `generationConfig.responseModalities = ["TEXT"]`, `temperature = 0.2` for legacy text models.
+  - For native-audio models (`gemini-4-*`, `gemini-live-*`, `*native-audio*`) it uses `responseModalities = ["AUDIO"]` plus top-level `outputAudioTranscription: {}`, because Gemini 4 Live rejects `TEXT` output. The app reads `serverContent.outputTranscription.text` (with `modelTurn.parts[].text` fallback) and streams it into the existing action parser. If the server reports a response-modality error, the request is retried once with AUDIO output.
   - `systemInstruction` from the local system prompt
   - `contextWindowCompression.slidingWindow = {}` (server-side compression)
   - `sessionResumption = {}`
-- Each step converts the OpenAI-style message array (`ConversationMemory.buildOpenAIMessages()`) into Gemini `clientContent` turns with text and `inlineData` JPEG screenshots, merges consecutive same-role turns, streams text chunks into the existing action parser, and parses reflection JSON with the existing parser.
+- Each step converts the OpenAI-style message array (`ConversationMemory.buildOpenAIMessages()`) into Gemini `clientContent` turns with text and `inlineData` JPEG screenshots, merges consecutive same-role turns, streams transcript chunks into the existing action parser, and parses reflection JSON with the existing parser.
 - `RoutingLlmTransport` keeps the OpenAI-compatible HTTP client as the default/fallback, and reuses the OpenAI client for remote ASR.
+- Note: this integration still uses per-turn text + screenshots (speech is transcribed locally/remotely first); it does not yet stream raw microphone audio full-duplex to Gemini Live.
 
 ## 2. 50,000-token rolling context with compression (`brain/ConversationMemory.kt`)
 
@@ -21,12 +23,20 @@ This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with
 - Compacts when the estimated prompt exceeds the 50k budget **or** the turn-count limit, rolling the oldest user/assistant pairs into the archived summary (`[ARCHIVED PHONE MEMORY SUMMARY]`), keeping summary lines capped at 40 and trimming oldest summary lines first in extreme cases.
 - Still attaches raw base64 images only for the most recent `keepRecentImages` (default 6) visual turns.
 
-## 3. Optional Shizuku backend (`service/ShizukuShell.kt`)
+## 3. Optional Shizuku backend + auto-enable Accessibility (`service/ShizukuShell.kt`)
 
 - Adds `dev.rikka.shizuku:api:13.1.5` + `provider:13.1.5`, manifest permission/provider, and a permission row/toggle on the main screen.
 - When enabled and authorized, screenshots use `screencap -p` and actions use `input tap/swipe/text/keyevent`, `am start` through a shell-UID Shizuku process.
-- Every unsupported verb or failure falls back to the existing AccessibilityService (`MiniSkydiveAccessibilityService`), so accessibility remains recommended as a fallback.
+- Once Shizuku permission is granted, the app calls Shizuku to add its own `MiniSkydiveAccessibilityService` to `settings secure enabled_accessibility_services` and sets `accessibility_enabled 1`, so Accessibility can be enabled without manually navigating Settings (onResume, after Shizuku permission grant, or tapping the Accessibility row). If Shizuku is unavailable, it opens the system Accessibility settings instead.
+- Every unsupported verb or failure falls back to the existing AccessibilityService (`MiniSkydiveAccessibilityService`), so Accessibility remains recommended as a fallback.
 - Shizuku service must be started by the user (wireless debugging / ADB / root) once per reboot.
+
+## 4. Thai UI + Thai speech notes
+
+- Main UI, floating capsule controls, notifications, voice errors, status messages, accessibility service description, and instant stop/exit/clear phrases are localized to Thai. Existing Chinese/English phrases remain supported.
+- API Key hint is `AIza... หรือ sk-...` (Google AI Studio keys `AIza...` work in Gemini Live mode).
+- Thai early-action handling: Thai prefixes (`เปิด`, `กลับ`, `เลื่อนลง`, `ปัดขึ้น`, ...) and politeness particles (`ครับ`, `ค่ะ`, `นะ`, `หน่อย`, ...) are understood.
+- Important: the bundled offline SenseVoice-Small model supports Chinese/English/Japanese/Korean/Cantonese only, **not Thai**. For Thai voice commands choose the remote ASR option in the app and provide an ASR endpoint that supports Thai; the app UI, typed commands, and Gemini Live text/screenshot actions work with Thai regardless.
 
 ## Build
 
@@ -35,3 +45,10 @@ GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the 
 ## 0.2.1 fix
 
 `0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
+
+## 0.2.2 changes
+
+- Gemini 4 Live compatibility: AUDIO response modality + `outputAudioTranscription` transcript extraction + automatic modality-error retry; default model changed to `gemini-4-live`.
+- Thai localization across the Android app (UI, capsule, notifications, prompts, instant intents, accessibility labels) and Thai transcript/filler handling.
+- Shizuku can automatically enable the app's Accessibility service.
+- API Key placeholder updated for Google `AIza...` keys and Gemini 4 Live mode hints.

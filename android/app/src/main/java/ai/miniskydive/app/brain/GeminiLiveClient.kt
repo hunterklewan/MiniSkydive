@@ -37,14 +37,32 @@ class GeminiLiveClient(
         settings: AgentSettings,
         messages: JSONArray,
         onTokenChunk: (String) -> Unit,
-    ): String = runTurn(settings, messages, onTokenChunk)
+    ): String = runTurnWithFallback(settings, messages, onTokenChunk)
 
     override fun reflectLowThinking(
         settings: AgentSettings,
         messages: JSONArray,
     ): ReflectionDecision {
-        val raw = runTurn(settings, messages) {}
+        val raw = runTurnWithFallback(settings, messages) {}
         return OpenAICompatibleClient.parseReflectionJson(raw)
+    }
+
+    /**
+     * Native-audio Live models (gemini-4-live, gemini-live-1, *-native-audio-*) reject TEXT
+     * responseModalities. If a model still reports a modality mismatch, retry once with AUDIO
+     * output plus output transcription and read the transcript as text.
+     */
+    private fun runTurnWithFallback(
+        settings: AgentSettings,
+        messages: JSONArray,
+        onTokenChunk: (String) -> Unit,
+    ): String {
+        return try {
+            runTurn(settings, messages, onTokenChunk, forceAudioOutput = false)
+        } catch (e: IOException) {
+            if (!isResponseModalityError(e.message)) throw e
+            runTurn(settings, messages, onTokenChunk, forceAudioOutput = true)
+        }
     }
 
     override fun transcribeWav(
@@ -57,17 +75,21 @@ class GeminiLiveClient(
         settings: AgentSettings,
         messages: JSONArray,
         onTokenChunk: (String) -> Unit,
+        forceAudioOutput: Boolean,
     ): String {
         val key = AppPreferences.sanitizeAsciiField(settings.llmApiKey)
         if (key.isBlank()) throw IOException("Gemini Live requires an API Key")
         val model = AppPreferences.sanitizeAsciiField(settings.llmModel)
             .ifBlank { DEFAULT_MODEL }
             .removePrefix("models/")
-        val setup = buildSetup(model, messages)
+        val audioOutput = forceAudioOutput || modelNeedsAudioOutput(model)
+        val setup = buildSetup(model, messages, audioOutput)
         val content = buildClientContent(messages)
         val future = CompletableFuture<String>()
         activeResult.set(future)
         val buffer = StringBuilder()
+        val fallbackText = StringBuilder()
+        val transcriptSeen = AtomicBoolean(false)
         val sentContent = AtomicBoolean(false)
 
         val listener = object : WebSocketListener() {
@@ -103,9 +125,43 @@ class GeminiLiveClient(
                 }
                 val server = json.optJSONObject("serverContent") ?: return
                 val parts = server.optJSONObject("modelTurn")?.optJSONArray("parts")
+
+                if (audioOutput) {
+                    // Native-audio models emit AUDIO only. Their words arrive via
+                    // outputTranscription (same text as the synthesized audio).
+                    val transcript = server.optJSONObject("outputTranscription")
+                        ?: server.optJSONObject("output_transcription")
+                    val transcriptPiece = transcript?.optString("text", "").orEmpty()
+                    if (transcriptPiece.isNotEmpty()) {
+                        transcriptSeen.set(true)
+                        buffer.append(transcriptPiece)
+                        onTokenChunk(transcriptPiece)
+                    }
+                    if (parts != null && !transcriptSeen.get()) {
+                        // Defensive fallback for servers/models that place text directly in modelTurn.
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            if (part.optBoolean("thought", false)) continue
+                            val piece = part.optString("text", "")
+                            if (piece.isNotEmpty()) fallbackText.append(piece)
+                        }
+                    }
+                    if (server.optBoolean("turnComplete", false)) {
+                        if (buffer.isEmpty() && fallbackText.isNotEmpty()) {
+                            val fallback = fallbackText.toString()
+                            buffer.append(fallback)
+                            onTokenChunk(fallback)
+                        }
+                        future.complete(buffer.toString())
+                    }
+                    return
+                }
+
                 if (parts != null) {
                     for (i in 0 until parts.length()) {
-                        val piece = parts.optJSONObject(i)?.optString("text", "").orEmpty()
+                        val part = parts.optJSONObject(i) ?: continue
+                        if (part.optBoolean("thought", false)) continue
+                        val piece = part.optString("text", "")
                         if (piece.isNotEmpty()) {
                             buffer.append(piece)
                             onTokenChunk(piece)
@@ -169,15 +225,24 @@ class GeminiLiveClient(
         if (!future.isDone) future.completeExceptionally(e)
     }
 
-    internal fun buildSetup(model: String, messages: JSONArray): JSONObject {
+    internal fun buildSetup(
+        model: String,
+        messages: JSONArray,
+        audioOutput: Boolean = modelNeedsAudioOutput(model),
+    ): JSONObject {
+        val generationConfig = JSONObject()
+            .put("responseModalities", JSONArray().put(if (audioOutput) "AUDIO" else "TEXT"))
+            .put("temperature", 0.2)
         val setup = JSONObject()
             .put("model", "models/$model")
-            .put("generationConfig", JSONObject()
-                .put("responseModalities", JSONArray().put("TEXT"))
-                .put("temperature", 0.2))
+            .put("generationConfig", generationConfig)
             .put("contextWindowCompression", JSONObject()
                 .put("slidingWindow", JSONObject()))
             .put("sessionResumption", JSONObject())
+        if (audioOutput) {
+            // Native-audio models return audio only; ask for the text transcript we need as agent output.
+            setup.put("outputAudioTranscription", JSONObject())
+        }
 
         val system = systemInstruction(messages)
         if (system.isNotBlank()) {
@@ -262,10 +327,22 @@ class GeminiLiveClient(
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.0-flash-live-001"
+        const val DEFAULT_MODEL = "gemini-4-live"
         const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val RESPONSE_TIMEOUT_SECONDS = 65L
+
+        internal fun modelNeedsAudioOutput(model: String): Boolean {
+            val m = model.lowercase().removePrefix("models/")
+            return m.startsWith("gemini-4") || m.startsWith("gemini-live") || m.contains("native-audio")
+        }
+
+        internal fun isResponseModalityError(message: String?): Boolean {
+            val m = message?.lowercase() ?: return false
+            return m.contains("response modalit") ||
+                m.contains("response_modalities") ||
+                (m.contains("modalit") && m.contains("not supported"))
+        }
     }
 }
 

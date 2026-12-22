@@ -52,7 +52,7 @@ class VoiceInputController(
             try {
                 localSpeech.ensureInitialized()
             } catch (e: Throwable) {
-                onStatusError("离线语音模型加载失败: ${e.message ?: "unknown"}")
+                onStatusError("โหลดโมเดลเสียงออฟไลน์ไม่สำเร็จ: ${e.message ?: "unknown"}")
             }
         }
     }
@@ -70,7 +70,7 @@ class VoiceInputController(
                 localSpeech.ensureInitialized()
                 localSpeech.resetVad()
             } catch (e: Throwable) {
-                onStatusError("离线语音引擎初始化异常: ${e.message ?: "unknown"}")
+                onStatusError("เริ่มต้นระบบเสียงออฟไลน์ผิดพลาด: ${e.message ?: "unknown"}")
                 return@launch
             }
 
@@ -81,7 +81,7 @@ class VoiceInputController(
                 AudioFormat.ENCODING_PCM_16BIT
             )
             if (minBuf <= 0) {
-                onStatusError("麦克风初始化失败，请检查录音权限")
+                onStatusError("เริ่มต้นไมโครโฟนไม่สำเร็จ กรุณาตรวจสอบสิทธิ์บันทึกเสียง")
                 return@launch
             }
             val shortWin = ShortArray(512)
@@ -100,7 +100,7 @@ class VoiceInputController(
                         (minBuf * 2).coerceAtLeast(sampleRate * 2)
                     )
                 } catch (e: Exception) {
-                    onStatusError("无法打开麦克风: ${e.message}")
+                    onStatusError("เปิดไมโครโฟนไม่ได้: ${e.message}")
                     delay(reopenBackoffMs)
                     reopenBackoffMs = (reopenBackoffMs * 2).coerceAtMost(2500L)
                     continue
@@ -261,7 +261,7 @@ class VoiceInputController(
                 }
             } catch (e: Exception) {
                 if (listeningEnabled.get() && isActive) {
-                    onStatusError("语音识别出错: ${(e.message ?: "unknown").take(90)}")
+                    onStatusError("รู้จำเสียงผิดพลาด: ${(e.message ?: "unknown").take(90)}")
                 }
             }
         }
@@ -284,10 +284,11 @@ class VoiceInputController(
     companion object {
         private val FILLER_WORDS = setOf(
             "嗯", "啊", "呃", "哦", "唉", "喂", "哈", "嗯哼", "好", "好的", "行", "是", "对", "嗯嗯",
-            "uh", "um", "hm", "hmm", "ah", "oh", "ok", "okay", "yeah", "yep", "yes", "no", "hi"
+            "uh", "um", "hm", "hmm", "ah", "oh", "ok", "okay", "yeah", "yep", "yes", "no", "hi",
+            "อือ", "อืม", "เอ่อ", "เออ", "อ่า", "โอ", "โอเค", "ค่ะ", "ครับ", "นะ", "ใช่", "ไม่", "เอ่ออ"
         )
         private val PUNCT_STRIP = Regex("[\\s。，！？,.!?…~～、\"'“”‘’()（）\\[\\]【】]+")
-        private val CJK_OR_LATIN = Regex("[A-Za-z0-9\\u4e00-\\u9fff]")
+        private val CJK_OR_LATIN = Regex("[A-Za-z0-9\\u0e00-\\u0e7f\\u4e00-\\u9fff]")
 
         fun isVoiceFiller(text: String): Boolean {
             val cleaned = PUNCT_STRIP.replace(text.trim(), "")

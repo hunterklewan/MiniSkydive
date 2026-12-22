@@ -53,11 +53,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var llmModeOpenAiRadio: RadioButton
     private lateinit var llmModeGeminiRadio: RadioButton
 
+    @Volatile
+    private var shizukuAutoEnableInFlight = false
+
     private val shizukuListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
         if (requestCode == SHIZUKU_REQUEST_CODE) {
-            refreshPermissionBadges()
             val ok = grantResult == PackageManager.PERMISSION_GRANTED
-            Toast.makeText(this, if (ok) "Shizuku 已授权" else "Shizuku 授权被拒绝", Toast.LENGTH_SHORT).show()
+            refreshPermissionBadges()
+            Toast.makeText(
+                this,
+                if (ok) "อนุญาต Shizuku แล้ว กำลังเปิด Accessibility ให้อัตโนมัติ" else "Shizuku ถูกปฏิเสธสิทธิ์",
+                Toast.LENGTH_SHORT
+            ).show()
+            if (ok) tryAutoEnableAccessibilityViaShizuku(showToast = true)
         }
     }
 
@@ -84,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionBadges()
+        tryAutoEnableAccessibilityViaShizuku(showToast = false)
     }
 
     override fun onDestroy() {
@@ -126,7 +135,7 @@ class MainActivity : AppCompatActivity() {
         })
         headerRow.addView(titleCol, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val topStop = TextView(this).apply {
-            text = "停止运行"
+            text = "หยุดทำงาน"
             visibility = if (FloatingCompanionService.isRunningService) View.VISIBLE else View.GONE
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -140,15 +149,26 @@ class MainActivity : AppCompatActivity() {
         root.addView(headerRow)
 
         // 1. Permissions Card
-        val permCard = sectionCard("系统权限")
+        val permCard = sectionCard("ระบบสิทธิ์")
         accStatusLabel = statusTag()
         permCard.addView(
-            permissionRow("无障碍服务", "授权查看当前屏幕并执行触控操作", accStatusLabel, "去开启") {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            permissionRow(
+                "บริการการเข้าถึง (Accessibility)",
+                "จับภาพหน้าจอเมื่อต้องใช้ และสั่งแตะ/ปัด/พิมพ์ (ไม่ใช่แชร์หน้าจอสด)",
+                accStatusLabel,
+                "เปิดใช้งาน"
+            ) {
+                if (ShizukuShell.isAuthorized()) {
+                    tryAutoEnableAccessibilityViaShizuku(showToast = true)
+                } else if (ShizukuShell.isServiceRunning()) {
+                    ShizukuShell.requestPermission(SHIZUKU_REQUEST_CODE)
+                } else {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
             }
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val tipBtn = actionChip("若开关无法点击：打开应用信息 → 右上角 ⋮ → 允许受限设置") {
+            val tipBtn = actionChip("ถ้าเปิดสวิตช์ไม่ได้: ไปที่ข้อมูลแอป → ⋮ → อนุญาต Restricted settings") {
                 val intent = Intent(
                     Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:$packageName")
@@ -163,7 +183,7 @@ class MainActivity : AppCompatActivity() {
 
         overlayStatusLabel = statusTag()
         permCard.addView(
-            permissionRow("悬浮窗", "在其他应用上方显示语音胶囊与屏幕标注", overlayStatusLabel, "去开启") {
+            permissionRow("หน้าต่างลอย (Overlay)", "แสดงแคปซูลเสียงและคำอธิบายบนหน้าจอเหนือแอปอื่น", overlayStatusLabel, "เปิดใช้งาน") {
                 val intent = Intent(
                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:$packageName")
@@ -174,7 +194,7 @@ class MainActivity : AppCompatActivity() {
 
         micStatusLabel = statusTag()
         permCard.addView(
-            permissionRow("麦克风", "实时语音输入与随时打断", micStatusLabel, "去授权") {
+            permissionRow("ไมโครโฟน", "รับคำสั่งเสียงและหยุดการทำงานได้ทันที", micStatusLabel, "อนุญาต") {
                 val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     perms.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -185,18 +205,26 @@ class MainActivity : AppCompatActivity() {
 
         shizukuStatusLabel = statusTag()
         permCard.addView(
-            permissionRow("Shizuku 权限（可选）", "通过 Shizuku 执行截屏与触控，需先启动 Shizuku 服务", shizukuStatusLabel, "去授权") {
+            permissionRow(
+                "สิทธิ์ Shizuku (ไม่บังคับ)",
+                "ใช้ Shizuku จับภาพ/สั่งแตะ และเปิด Accessibility ให้อัตโนมัติ",
+                shizukuStatusLabel,
+                "อนุญาต"
+            ) {
                 if (!ShizukuShell.isServiceRunning()) {
-                    Toast.makeText(this, "Shizuku 服务未运行：请先通过无线调试/ADB 启动 Shizuku", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Shizuku ยังไม่ทำงาน: กรุณาเริ่ม Shizuku ผ่าน Wireless debugging/ADB ก่อน", Toast.LENGTH_LONG).show()
+                } else if (ShizukuShell.isAuthorized()) {
+                    Toast.makeText(this, "Shizuku อนุญาตแล้ว", Toast.LENGTH_SHORT).show()
+                    tryAutoEnableAccessibilityViaShizuku(showToast = true)
                 } else if (!ShizukuShell.requestPermission(SHIZUKU_REQUEST_CODE)) {
                     if (ShizukuShell.isAuthorized()) {
-                        Toast.makeText(this, "Shizuku 已授权", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Shizuku อนุญาตแล้ว", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
         )
         shizukuToggle = CheckBox(this).apply {
-            text = "使用 Shizuku 截屏与触控（未授权时自动回退无障碍服务）"
+            text = "ใช้ Shizuku จับภาพและสั่งแตะ (ถ้าไม่ได้จะใช้ Accessibility แทน)"
             setTextColor(Color.parseColor("#CBD5E1"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setOnCheckedChangeListener { _, _ -> refreshPermissionBadges() }
@@ -205,18 +233,18 @@ class MainActivity : AppCompatActivity() {
         root.addView(permCard, cardParams())
 
         // 2. Vision LLM Config Card
-        val llmCard = sectionCard("模型配置")
+        val llmCard = sectionCard("ตั้งค่าโมเดล")
 
         val llmModeGroup = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         llmModeOpenAiRadio = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "OpenAI 兼容 HTTP 视觉接口"
+            text = "OpenAI-compatible HTTP Vision"
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
         llmModeGeminiRadio = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "Gemini Live（WebSocket 实时接口）"
+            text = "Gemini Live (WebSocket เรียลไทม์)"
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
@@ -225,14 +253,14 @@ class MainActivity : AppCompatActivity() {
         llmCard.addView(llmModeGroup)
 
         llmUrlField = inputBox("https://api.example.com/v1")
-        llmModelField = inputBox("输入视觉模型名称")
-        llmKeyField = inputBox("sk-...", secret = true)
+        llmModelField = inputBox("เช่น gemini-4-live หรือชื่อโมเดล")
+        llmKeyField = inputBox("AIza... หรือ sk-...", secret = true)
         val llmUrlRow = labeledInputRow("Base URL", llmUrlField)
         llmCard.addView(llmUrlRow)
         llmCard.addView(labeledInputRow("Model", llmModelField))
         llmCard.addView(labeledInputRow("API Key", llmKeyField))
         llmCard.addView(TextView(this).apply {
-            text = "长期记忆上下文上限 50,000 tokens，超限时自动压缩为历史摘要并保留最近截图。"
+            text = "ความจำบริบทสูงสุด 50,000 tokens เมื่อเกินจะบีบอัดเป็นสรุปอัตโนมัติและเก็บภาพหน้าจอล่าสุดไว้"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(0, dp(2), 0, dp(4))
@@ -241,14 +269,14 @@ class MainActivity : AppCompatActivity() {
         fun applyLlmModeUi(gemini: Boolean) {
             llmUrlRow.visibility = if (gemini) View.GONE else View.VISIBLE
             llmUrlField.hint = if (gemini) "" else "https://api.example.com/v1"
-            llmModelField.hint = if (gemini) "gemini-2.0-flash-live-001" else "输入视觉模型名称"
+            llmModelField.hint = if (gemini) "gemini-4-live" else "เช่น gemini-4-live หรือชื่อโมเดล"
         }
         llmModeGroup.setOnCheckedChangeListener { _, checkedId ->
             val gemini = checkedId == llmModeGeminiRadio.id
             val currentModel = AppPreferences.sanitizeAsciiField(llmModelField.text?.toString().orEmpty())
-            if (gemini && (currentModel.isEmpty() || currentModel == "gpt-4o")) {
-                llmModelField.setText("gemini-2.0-flash-live-001")
-            } else if (!gemini && (currentModel.isEmpty() || currentModel == "gemini-2.0-flash-live-001")) {
+            if (gemini && (currentModel.isEmpty() || currentModel == "gpt-4o" || currentModel == "gemini-2.0-flash-live-001")) {
+                llmModelField.setText("gemini-4-live")
+            } else if (!gemini && (currentModel.isEmpty() || currentModel == "gemini-4-live" || currentModel == "gemini-2.0-flash-live-001")) {
                 llmModelField.setText("gpt-4o")
             }
             applyLlmModeUi(gemini)
@@ -257,19 +285,19 @@ class MainActivity : AppCompatActivity() {
         root.addView(llmCard, cardParams())
 
         // 3. Speech Recognition Card
-        val asrCard = sectionCard("语音识别")
+        val asrCard = sectionCard("การรู้จำเสียง")
         val radioGroup = RadioGroup(this).apply {
             orientation = RadioGroup.VERTICAL
         }
         asrLocalRadio = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "本地语音识别"
+            text = "รู้จำเสียงในเครื่อง (SenseVoice)"
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
         asrRemoteRadio = RadioButton(this).apply {
             id = View.generateViewId()
-            text = "自定义语音接口"
+            text = "API รู้จำเสียงภายนอก"
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
@@ -284,7 +312,7 @@ class MainActivity : AppCompatActivity() {
         }
         asrUrlField = inputBox("https://api.siliconflow.cn/v1/audio/transcriptions")
         asrModelField = inputBox("FunAudioLLM/SenseVoiceSmall")
-        asrKeyField = inputBox("独立 ASR Key (留空则复用 LLM Key)", secret = true)
+        asrKeyField = inputBox("ASR Key แยก (เว้นว่างเพื่อใช้ LLM Key)", secret = true)
         remoteAsrBox.addView(labeledInputRow("ASR URL", asrUrlField))
         remoteAsrBox.addView(labeledInputRow("ASR Model", asrModelField))
         remoteAsrBox.addView(labeledInputRow("ASR Key", asrKeyField))
@@ -293,13 +321,19 @@ class MainActivity : AppCompatActivity() {
         radioGroup.setOnCheckedChangeListener { _, checkedId ->
             remoteAsrBox.visibility = if (checkedId == asrRemoteRadio.id) View.VISIBLE else View.GONE
         }
+        asrCard.addView(TextView(this).apply {
+            text = "หมายเหตุ: SenseVoice ในเครื่องรองรับ จีน/อังกฤษ/ญี่ปุ่น/เกาหลี/กวางตุ้ง แต่ไม่รองรับเสียงภาษาไทย — ถ้าต้องพูดภาษาไทยให้เลือก API ภายนอก"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, dp(8), 0, 0)
+        })
         root.addView(asrCard, cardParams())
 
         // 4. Launch / Stop Buttons
-        val launchBtn = primaryButton("保存并启动", "#4F46E5", "#06B6D4") {
+        val launchBtn = primaryButton("บันทึกและเริ่ม", "#4F46E5", "#06B6D4") {
             saveAndLaunchCompanion()
         }
-        val stopBtn = primaryButton("停止运行", "#1E293B", "#475569") {
+        val stopBtn = primaryButton("หยุดทำงาน", "#1E293B", "#475569") {
             stopCompanionService()
         }
         root.addView(launchBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -358,16 +392,16 @@ class MainActivity : AppCompatActivity() {
         prefs.save(settings)
 
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "请先开启「悬浮窗权限」", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "กรุณาเปิดสิทธิ์ \"หน้าต่างลอย\" ก่อน", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
         val shizukuReady = settings.useShizuku && ShizukuShell.isAuthorized()
         if (!isAccessibilityEnabled() && !shizukuReady) {
             if (settings.useShizuku) {
-                Toast.makeText(this, "已保存配置！请开启无障碍服务，或在 Shizuku 中授权本应用后重试", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "บันทึกแล้ว! กรุณาเปิดบริการ Accessibility หรืออนุญาต Shizuku ให้แอปนี้ก่อน", Toast.LENGTH_LONG).show()
             } else {
-                Toast.makeText(this, "已保存配置！请开启「MiniSkydive 无障碍服务」以便控屏", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "บันทึกแล้ว! กรุณาเปิดบริการ Accessibility ของ MiniSkydive เพื่อควบคุมหน้าจอ", Toast.LENGTH_LONG).show()
             }
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
@@ -376,9 +410,12 @@ class MainActivity : AppCompatActivity() {
         val svcIntent = Intent(this, FloatingCompanionService::class.java)
         ContextCompat.startForegroundService(this, svcIntent)
         headerStopBtn?.visibility = View.VISIBLE
-        val modeLabel = if (settings.llmMode == "gemini_live") "Gemini Live" else "OpenAI 兼容"
-        val backendLabel = if (shizukuReady) "Shizuku" else "无障碍"
-        Toast.makeText(this, "MiniSkydive 悬浮胶囊已启动！模型：$modeLabel · 后端：$backendLabel", Toast.LENGTH_LONG).show()
+        if (settings.useShizuku && ShizukuShell.isAuthorized()) {
+            tryAutoEnableAccessibilityViaShizuku(showToast = false)
+        }
+        val modeLabel = if (settings.llmMode == "gemini_live") "Gemini Live" else "OpenAI-compatible"
+        val backendLabel = if (shizukuReady) "Shizuku" else "Accessibility"
+        Toast.makeText(this, "เริ่มแคปซูลลอย MiniSkydive แล้ว! โมเดล: $modeLabel · ระบบควบคุม: $backendLabel", Toast.LENGTH_LONG).show()
     }
 
     private fun stopCompanionService() {
@@ -392,7 +429,7 @@ class MainActivity : AppCompatActivity() {
         }
         stopService(Intent(this, FloatingCompanionService::class.java))
         headerStopBtn?.visibility = View.GONE
-        Toast.makeText(this, "已停止运行并退出悬浮窗", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "หยุดทำงานและปิดหน้าต่างลอยแล้ว", Toast.LENGTH_SHORT).show()
     }
 
     private fun refreshPermissionBadges() {
@@ -405,9 +442,9 @@ class MainActivity : AppCompatActivity() {
         val shizukuRunning = ShizukuShell.isServiceRunning()
         val shizukuOk = ShizukuShell.isAuthorized()
         shizukuStatusLabel.text = when {
-            !shizukuRunning -> "未运行"
-            shizukuOk -> "已授权"
-            else -> "未授权"
+            !shizukuRunning -> "ยังไม่ทำงาน"
+            shizukuOk -> "อนุญาตแล้ว"
+            else -> "ยังไม่อนุญาต"
         }
         val shizukuColor = when {
             shizukuOk -> "#10B981"
@@ -424,6 +461,27 @@ class MainActivity : AppCompatActivity() {
         headerStopBtn?.visibility = if (FloatingCompanionService.isRunningService) View.VISIBLE else View.GONE
     }
 
+    private fun tryAutoEnableAccessibilityViaShizuku(showToast: Boolean) {
+        if (isAccessibilityEnabled() || !ShizukuShell.isAuthorized()) return
+        if (shizukuAutoEnableInFlight) return
+        shizukuAutoEnableInFlight = true
+        val component = ComponentName(this, MiniSkydiveAccessibilityService::class.java).flattenToString()
+        Thread(name = "shizuku-enable-a11y") {
+            val ok = ShizukuShell.enableAccessibilityService(component)
+            runOnUiThread {
+                shizukuAutoEnableInFlight = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                refreshPermissionBadges()
+                window.decorView.postDelayed({ if (!isFinishing && !isDestroyed) refreshPermissionBadges() }, 700L)
+                if (ok) {
+                    if (showToast) Toast.makeText(this, "Shizuku เปิด Accessibility ให้อัตโนมัติแล้ว", Toast.LENGTH_SHORT).show()
+                } else if (showToast) {
+                    Toast.makeText(this, "Shizuku เปิด Accessibility อัตโนมัติไม่สำเร็จ กรุณาเปิดใน Settings", Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
     private fun isAccessibilityEnabled(): Boolean {
         if (MiniSkydiveAccessibilityService.activeInstance != null) return true
         val expected = ComponentName(this, MiniSkydiveAccessibilityService::class.java).flattenToString()
@@ -433,7 +491,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setBadgeState(tv: TextView, granted: Boolean) {
-        tv.text = if (granted) "已开启" else "未开启"
+        tv.text = if (granted) "เปิดแล้ว" else "ยังไม่เปิด"
         tv.setTextColor(Color.parseColor(if (granted) "#10B981" else "#F59E0B"))
         tv.background = cardDrawable(if (granted) "#1A10B981" else "#1AF59E0B", if (granted) "#10B981" else "#F59E0B", 12f)
     }

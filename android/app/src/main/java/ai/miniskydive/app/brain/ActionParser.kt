@@ -33,14 +33,17 @@ object ActionParser {
         "停", "停下", "停一下", "停下来", "暂停", "停止", "停止操作", "停止运行",
         "别动", "不要动", "别乱动", "别点了", "别操作了", "别执行了",
         "算了", "取消", "不用了", "不做了", "结束", "结束任务", "退出操作", "退出任务",
-        "stop", "cancel", "halt", "abort", "pause", "end"
+        "stop", "cancel", "halt", "abort", "pause", "end",
+        "หยุด", "หยุดก่อน", "หยุดทำงาน", "หยุดเดี๋ยวนี้", "พอแล้ว", "ยกเลิก", "ไม่ต้องทำแล้ว", "ไม่ต้อง", "หยุดนะ"
     )
     private val EXIT_PHRASES = setOf(
         "退出", "退出悬浮窗", "关闭悬浮窗", "关掉悬浮窗", "退出助手", "关闭助手", "关闭",
-        "exit", "quit", "closeoverlay", "quitapp"
+        "exit", "quit", "closeoverlay", "quitapp",
+        "ออก", "ออกจากหน้าต่างลอย", "ปิดหน้าต่างลอย", "ปิดผู้ช่วย", "ปิดแอป", "เลิกใช้"
     )
     private val CLEAR_KEYWORDS = listOf(
-        "清除画笔", "擦掉", "清除墨迹", "清屏", "把画擦掉", "clear ink", "clear screen", "erase ink"
+        "清除画笔", "擦掉", "清除墨迹", "清屏", "把画擦掉", "clear ink", "clear screen", "erase ink",
+        "ล้างภาพวาด", "ล้างหน้าจอ", "ลบภาพวาด", "ล้างจอ", "ลบภาพ"
     )
     private val CODE_FENCE_RE = Regex("^```.*$")
     private val LEADING_BULLET_RE = Regex("^(?:[-*•]|\\d+[.)])\\s+")
