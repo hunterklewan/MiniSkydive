@@ -13,30 +13,49 @@ data class AgentSettings(
     val asrApiKey: String = "",
     val earlyActionOnPartial: Boolean = true,
     val maxSteps: Int = 24,
-    val llmMode: String = "openai", // "openai" (HTTP vision) | "gemini_live" (Gemini Live WebSocket)
+    val llmMode: String = "openai", // "openai" (HTTP vision) | "gemini_live" (Gemini Live WebSocket + Gemini worker API)
     val useShizuku: Boolean = false, // execute taps/screenshots through Shizuku shell when authorized
+    val workerModel: String = GeminiModelCatalog.DEFAULT_WORKER_MODEL, // Gemini screen-worker model (free tier choice)
+    val workerThinkingLevel: String = "minimal", // minimal | low | medium | high
 )
 
 class AppPreferences(context: Context) {
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences("miniskydive_prefs", Context.MODE_PRIVATE)
 
-    fun load(): AgentSettings = AgentSettings(
-        llmBaseUrl = sanitizeAsciiField(prefs.getString("llm_base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1"),
-        llmModel = sanitizeAsciiField(prefs.getString("llm_model", "gpt-4o") ?: "gpt-4o"),
-        llmApiKey = sanitizeAsciiField(prefs.getString("llm_api_key", "") ?: ""),
-        asrMode = prefs.getString("asr_mode", "local") ?: "local",
-        asrEndpoint = sanitizeAsciiField(
-            prefs.getString("asr_endpoint", "https://api.siliconflow.cn/v1/audio/transcriptions")
-                ?: "https://api.siliconflow.cn/v1/audio/transcriptions"
-        ),
-        asrModel = sanitizeAsciiField(prefs.getString("asr_model", "FunAudioLLM/SenseVoiceSmall") ?: "FunAudioLLM/SenseVoiceSmall"),
-        asrApiKey = sanitizeAsciiField(prefs.getString("asr_api_key", "") ?: ""),
-        earlyActionOnPartial = prefs.getBoolean("early_action_on_partial", true),
-        maxSteps = prefs.getInt("max_steps", 24),
-        llmMode = normalizeLlmMode(prefs.getString("llm_mode", "openai")),
-        useShizuku = prefs.getBoolean("use_shizuku", false),
-    )
+    fun load(): AgentSettings {
+        val asrMode = prefs.getString("asr_mode", "local") ?: "local"
+        val rawAsrModel = sanitizeAsciiField(prefs.getString("asr_model", "FunAudioLLM/SenseVoiceSmall") ?: "FunAudioLLM/SenseVoiceSmall")
+        // gemini-2.5-flash is deprecated and silently routed to 3.5 Flash-Lite; migrate the old saved default.
+        val asrModel = if (asrMode == "gemini" && (rawAsrModel.isBlank() || rawAsrModel == "gemini-2.5-flash")) {
+            GeminiModelCatalog.DEFAULT_ASR_MODEL
+        } else {
+            rawAsrModel
+        }
+        return AgentSettings(
+            llmBaseUrl = sanitizeAsciiField(prefs.getString("llm_base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1"),
+            llmModel = sanitizeAsciiField(prefs.getString("llm_model", "gpt-4o") ?: "gpt-4o"),
+            llmApiKey = sanitizeAsciiField(prefs.getString("llm_api_key", "") ?: ""),
+            asrMode = asrMode,
+            asrEndpoint = sanitizeAsciiField(
+                prefs.getString("asr_endpoint", "https://api.siliconflow.cn/v1/audio/transcriptions")
+                    ?: "https://api.siliconflow.cn/v1/audio/transcriptions"
+            ),
+            asrModel = asrModel,
+            asrApiKey = sanitizeAsciiField(prefs.getString("asr_api_key", "") ?: ""),
+            earlyActionOnPartial = prefs.getBoolean("early_action_on_partial", true),
+            maxSteps = prefs.getInt("max_steps", 24),
+            llmMode = normalizeLlmMode(prefs.getString("llm_mode", "openai")),
+            useShizuku = prefs.getBoolean("use_shizuku", false),
+            workerModel = sanitizeAsciiField(
+                prefs.getString("worker_model", GeminiModelCatalog.DEFAULT_WORKER_MODEL)
+                    ?: GeminiModelCatalog.DEFAULT_WORKER_MODEL
+            ).ifBlank { GeminiModelCatalog.DEFAULT_WORKER_MODEL },
+            workerThinkingLevel = GeminiModelCatalog.normalizeThinkingLevel(
+                prefs.getString("worker_thinking_level", "minimal")
+            ),
+        )
+    }
 
     fun save(s: AgentSettings) {
         prefs.edit()
@@ -51,6 +70,8 @@ class AppPreferences(context: Context) {
             .putInt("max_steps", s.maxSteps.coerceIn(2, 48))
             .putString("llm_mode", normalizeLlmMode(s.llmMode))
             .putBoolean("use_shizuku", s.useShizuku)
+            .putString("worker_model", GeminiModelCatalog.cleanModel(s.workerModel).ifBlank { GeminiModelCatalog.DEFAULT_WORKER_MODEL })
+            .putString("worker_thinking_level", GeminiModelCatalog.normalizeThinkingLevel(s.workerThinkingLevel))
             .apply()
     }
 

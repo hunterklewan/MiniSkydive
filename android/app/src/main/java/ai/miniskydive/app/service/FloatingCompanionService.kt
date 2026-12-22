@@ -2,6 +2,7 @@ package ai.miniskydive.app.service
 
 import ai.miniskydive.app.R
 import ai.miniskydive.app.brain.ActionCommand
+import ai.miniskydive.app.brain.AppLog
 import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.brain.BrainState
 import ai.miniskydive.app.brain.ExecutorBridge
@@ -28,6 +29,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -42,6 +44,7 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.abs
 
 class FloatingCompanionService : Service(), ExecutorBridge {
@@ -62,14 +65,20 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private var inputDrawer: LinearLayout? = null
     private var promptInput: EditText? = null
     private var hideBubbleRunnable: Runnable? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady: Boolean = false
+    private var pendingSpeak: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        AppLog.init(applicationContext)
+        AppLog.log("Service", "onCreate")
         isRunningService = true
         prefs = AppPreferences(this)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        initTts()
 
         brain = SkydiveMobileBrain(
             bridge = this,
@@ -89,6 +98,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             onTranscript = { text, isPartial ->
                 mainHandler.post {
                     if (!isRunningService || !brain.isLiveListening()) return@post
+                    if (!isPartial) AppLog.log("STT", "heard: ${text.take(160)}")
                     showFloatingBubble("เสียง: $text", autoHideMs = 4500L)
                     brain.onUserUtterance(text, isPartial = isPartial)
                 }
@@ -96,6 +106,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             onStatusError = { err ->
                 mainHandler.post {
                     if (!isRunningService) return@post
+                    AppLog.log("Error", err)
                     showFloatingBubble(err, autoHideMs = 6000L)
                 }
             }
@@ -135,10 +146,12 @@ class FloatingCompanionService : Service(), ExecutorBridge {
 
     private fun shutdownAndExit() {
         isRunningService = false
+        AppLog.log("Service", "shutdownAndExit")
         MiniSkydiveAccessibilityService.overlayVisibilityHook = null
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
+        releaseTts()
         removeOverlayWindows()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -153,6 +166,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
+        releaseTts()
         removeOverlayWindows()
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -562,11 +576,73 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     override fun onAssistantSay(text: String) {
         mainHandler.post {
             showFloatingBubble(text, autoHideMs = 10_000L)
+            AppLog.log("Say", text.take(200))
+            speakAssistant(text)
         }
+    }
+
+    private fun initTts() {
+        try {
+            val listener = TextToSpeech.OnInitListener { status ->
+                mainHandler.post { handleTtsInit(status) }
+            }
+            tts = TextToSpeech(this, listener)
+        } catch (e: Exception) {
+            ttsReady = false
+            AppLog.log("TTS", "init exception: ${e.message}")
+        }
+    }
+
+    private fun handleTtsInit(status: Int) {
+        val engine = tts
+        if (status == TextToSpeech.SUCCESS && engine != null) {
+            val thai = Locale.forLanguageTag("th-TH")
+            val langResult = engine.setLanguage(thai)
+            if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(Locale.getDefault())
+            }
+            engine.setSpeechRate(1.05f)
+            ttsReady = true
+            AppLog.log("TTS", "ready lang=${engine.language}")
+            val pending = pendingSpeak
+            pendingSpeak = null
+            if (!pending.isNullOrBlank()) speakNow(pending)
+        } else {
+            ttsReady = false
+            AppLog.log("TTS", "init failed status=$status")
+        }
+    }
+
+    private fun speakAssistant(text: String) {
+        val clean = text.trim().take(600)
+        if (clean.isEmpty()) return
+        if (!ttsReady) {
+            pendingSpeak = clean
+            return
+        }
+        speakNow(clean)
+    }
+
+    private fun speakNow(text: String) {
+        val engine = tts ?: return
+        runCatching {
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "miniskydive-say-${System.currentTimeMillis()}")
+        }.onFailure { AppLog.log("TTS", "speak failed: ${it.message}") }
+    }
+
+    private fun releaseTts() {
+        pendingSpeak = null
+        ttsReady = false
+        runCatching {
+            tts?.stop()
+            tts?.shutdown()
+        }
+        tts = null
     }
 
     override fun onStateChanged(state: BrainState, detail: String) {
         mainHandler.post {
+            AppLog.log("State", "$state ${detail.take(80)}")
             val badge = statusBadge ?: return@post
             val (title, fg, border) = when (state) {
                 BrainState.LISTENING -> Triple("● กำลังฟัง", "#10B981", "#10B981")

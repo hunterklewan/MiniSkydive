@@ -102,6 +102,12 @@ class GeminiLiveClient(
         }
         val wav = OpenAICompatibleClient.buildWavBytes(pcm16le, sampleRate, 1)
         val audioB64 = Base64.getEncoder().encodeToString(wav)
+        val generationConfig = JSONObject()
+            .put("temperature", 0.0)
+            .put("maxOutputTokens", 256)
+        GeminiModelCatalog.thinkingConfig(model, "minimal")?.let {
+            generationConfig.put("thinkingConfig", it)
+        }
         val payload = JSONObject()
             .put("contents", JSONArray().put(JSONObject()
                 .put("role", "user")
@@ -110,9 +116,7 @@ class GeminiLiveClient(
                     .put(JSONObject().put("inlineData", JSONObject()
                         .put("mimeType", "audio/wav")
                         .put("data", audioB64))))))
-            .put("generationConfig", JSONObject()
-                .put("temperature", 0.0)
-                .put("maxOutputTokens", 256))
+            .put("generationConfig", generationConfig)
         val url = "$GEMINI_API_BASE/$model:generateContent?key=$key"
         val request = Request.Builder()
             .url(url)
@@ -394,7 +398,7 @@ class GeminiLiveClient(
 
     companion object {
         const val DEFAULT_MODEL = "gemini-4-live"
-        const val DEFAULT_ASR_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_ASR_MODEL = GeminiModelCatalog.DEFAULT_ASR_MODEL
         const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
         const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -435,24 +439,35 @@ class GeminiLiveClient(
     }
 }
 
-/** Routes each turn to Gemini Live or the OpenAI-compatible HTTP client based on AgentSettings.llmMode. */
+/** Routes each turn to the Gemini Worker API, Gemini Live or the OpenAI-compatible HTTP client. */
 class RoutingLlmTransport(
     private val openAi: OpenAICompatibleClient = OpenAICompatibleClient(),
     private val gemini: GeminiLiveClient = GeminiLiveClient(),
+    private val geminiWorker: GeminiApiClient = GeminiApiClient(),
 ) : LlmTransport {
-    private fun target(settings: AgentSettings): LlmTransport =
-        if (AppPreferences.normalizeLlmMode(settings.llmMode) == "gemini_live") gemini else openAi
+    private fun isGeminiMode(settings: AgentSettings): Boolean =
+        AppPreferences.normalizeLlmMode(settings.llmMode) == "gemini_live"
 
     override fun streamFastAction(
         settings: AgentSettings,
         messages: JSONArray,
         onTokenChunk: (String) -> Unit,
-    ): String = target(settings).streamFastAction(settings, messages, onTokenChunk)
+    ): String =
+        if (isGeminiMode(settings)) {
+            geminiWorker.streamFastAction(settings, messages, onTokenChunk)
+        } else {
+            openAi.streamFastAction(settings, messages, onTokenChunk)
+        }
 
     override fun reflectLowThinking(
         settings: AgentSettings,
         messages: JSONArray,
-    ): ReflectionDecision = target(settings).reflectLowThinking(settings, messages)
+    ): ReflectionDecision =
+        if (isGeminiMode(settings)) {
+            geminiWorker.reflectLowThinking(settings, messages)
+        } else {
+            openAi.reflectLowThinking(settings, messages)
+        }
 
     override fun transcribeWav(
         settings: AgentSettings,
@@ -462,11 +477,12 @@ class RoutingLlmTransport(
         if (settings.asrMode == "gemini") {
             return gemini.transcribeWav(settings, pcm16le, sampleRate)
         }
-        return target(settings).transcribeWav(settings, pcm16le, sampleRate)
+        return openAi.transcribeWav(settings, pcm16le, sampleRate)
     }
 
     override fun cancelActiveCall() {
         openAi.cancelActiveCall()
         gemini.cancelActiveCall()
+        geminiWorker.cancelActiveCall()
     }
 }

@@ -8,7 +8,9 @@ import ai.miniskydive.app.brain.BrainState
 import ai.miniskydive.app.brain.ConversationMemory
 import ai.miniskydive.app.brain.CoordinateMapper
 import ai.miniskydive.app.brain.ExecutorBridge
+import ai.miniskydive.app.brain.GeminiApiClient
 import ai.miniskydive.app.brain.GeminiLiveClient
+import ai.miniskydive.app.brain.GeminiModelCatalog
 import ai.miniskydive.app.brain.LineActionParser
 import ai.miniskydive.app.brain.LlmTransport
 import ai.miniskydive.app.brain.OpenAICompatibleClient
@@ -638,7 +640,114 @@ class SkydiveMobileBrainTest {
         assertEquals("สวัสดีครับ", GeminiLiveClient.parseGeminiTranscriptionResponse(raw))
         assertEquals("", GeminiLiveClient.parseGeminiTranscriptionResponse("not json"))
         assertEquals("", GeminiLiveClient.parseGeminiTranscriptionResponse("{}"))
-        assertEquals("gemini-2.5-flash", GeminiLiveClient.DEFAULT_ASR_MODEL)
+        assertEquals(GeminiModelCatalog.DEFAULT_ASR_MODEL, GeminiLiveClient.DEFAULT_ASR_MODEL)
+        assertEquals("gemini-3.5-flash-lite", GeminiLiveClient.DEFAULT_ASR_MODEL)
+    }
+
+    @Test
+    fun testGeminiWorkerModelCatalogAndThinkingConfig() {
+        assertTrue(GeminiModelCatalog.WORKER_PRESETS.size >= 5)
+        assertEquals(GeminiModelCatalog.DEFAULT_WORKER_MODEL, GeminiModelCatalog.WORKER_PRESETS.first().id)
+        assertEquals("minimal", GeminiModelCatalog.presetFor("gemini-3.5-flash-lite")?.thinkingLevel)
+        assertEquals("gemini-3.6-flash", GeminiModelCatalog.presetFor("models/gemini-3.6-flash")?.id)
+        assertEquals("gemini-3.8-flash", GeminiModelCatalog.presetFor("gemini-3.8-flash")?.id)
+        assertEquals("gemini-helium", GeminiModelCatalog.presetFor("gemini-helium")?.id)
+        assertTrue(GeminiModelCatalog.resolveWorkerModel("") == "gemini-3.5-flash-lite")
+        assertTrue(GeminiModelCatalog.resolveWorkerModel("gpt-4o") == "gemini-3.5-flash-lite")
+        assertTrue(GeminiModelCatalog.resolveWorkerModel("gemini-4-live") == "gemini-3.5-flash-lite")
+        assertEquals("gemini-helium", GeminiModelCatalog.resolveWorkerModel("models/gemini-helium"))
+
+        // Models without a minimal mode are promoted to low automatically.
+        assertEquals("low", GeminiModelCatalog.resolveThinkingLevel("gemini-3.8-flash", "minimal"))
+        assertEquals("low", GeminiModelCatalog.resolveThinkingLevel("gemini-4-hydrogen", "minimal"))
+        assertEquals("minimal", GeminiModelCatalog.resolveThinkingLevel("gemini-3.5-flash-lite", "minimal"))
+        assertEquals("minimal", GeminiModelCatalog.resolveThinkingLevel("gemini-helium", null))
+
+        val lite = GeminiModelCatalog.thinkingConfig("gemini-3.5-flash-lite", "minimal")!!
+        assertEquals("minimal", lite.getString("thinkingLevel"))
+        assertFalse(lite.has("thinkingBudget"))
+        val flash = GeminiModelCatalog.thinkingConfig("gemini-3.8-flash", "minimal")!!
+        assertEquals("low", flash.getString("thinkingLevel"))
+        val legacy = GeminiModelCatalog.thinkingConfig("gemini-2.5-flash", "minimal")!!
+        assertEquals(0, legacy.getInt("thinkingBudget"))
+        assertFalse(legacy.has("thinkingLevel"))
+        assertTrue(GeminiModelCatalog.thinkingConfig("gemini-2.0-flash", "minimal") == null)
+    }
+
+    @Test
+    fun testGeminiWorkerPayloadAndResponseParsing() {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", "worker sys"))
+            .put(
+                JSONObject().put("role", "user").put(
+                    "content",
+                    JSONArray()
+                        .put(JSONObject().put("type", "text").put("text", "click the button"))
+                        .put(
+                            JSONObject().put("type", "image_url").put(
+                                "image_url",
+                                JSONObject().put("url", "data:image/jpeg;base64,QUJD")
+                            )
+                        )
+                )
+            )
+            .put(JSONObject().put("role", "assistant").put("content", "say ok"))
+            .put(JSONObject().put("role", "user").put("content", "next"))
+            .put(JSONObject().put("role", "user").put("content", "merged"))
+
+        val payload = GeminiApiClient.buildGeneratePayload(
+            messages = messages,
+            model = "gemini-3.8-flash",
+            thinkingLevel = "minimal",
+            maxOutputTokens = 512,
+            temperature = 0.1,
+            jsonResponse = false,
+        )
+        assertEquals(
+            "worker sys",
+            payload.getJSONObject("systemInstruction").getJSONArray("parts").getJSONObject(0).getString("text")
+        )
+        val contents = payload.getJSONArray("contents")
+        assertEquals(3, contents.length())
+        assertEquals("user", contents.getJSONObject(0).getString("role"))
+        val parts = contents.getJSONObject(0).getJSONArray("parts")
+        assertEquals("click the button", parts.getJSONObject(0).getString("text"))
+        val inline = parts.getJSONObject(1).getJSONObject("inlineData")
+        assertEquals("image/jpeg", inline.getString("mimeType"))
+        assertEquals("QUJD", inline.getString("data"))
+        assertEquals("model", contents.getJSONObject(1).getString("role"))
+        assertEquals("user", contents.getJSONObject(2).getString("role"))
+        assertEquals(2, contents.getJSONObject(2).getJSONArray("parts").length())
+        val gen = payload.getJSONObject("generationConfig")
+        assertEquals("low", gen.getJSONObject("thinkingConfig").getString("thinkingLevel"))
+        assertFalse(gen.has("responseMimeType"))
+
+        val reflectPayload = GeminiApiClient.buildGeneratePayload(
+            messages = messages,
+            model = "gemini-3.5-flash-lite",
+            thinkingLevel = "minimal",
+            maxOutputTokens = 256,
+            temperature = 0.0,
+            jsonResponse = true,
+        )
+        assertEquals("application/json", reflectPayload.getJSONObject("generationConfig").getString("responseMimeType"))
+
+        val event = JSONObject().put(
+            "candidates",
+            JSONArray().put(
+                JSONObject().put(
+                    "content",
+                    JSONObject().put(
+                        "parts",
+                        JSONArray()
+                            .put(JSONObject().put("text", "think").put("thought", true))
+                            .put(JSONObject().put("text", "click 10 20"))
+                    )
+                )
+            )
+        )
+        assertEquals("click 10 20", GeminiApiClient.extractCandidateText(event))
+        assertEquals("", GeminiApiClient.extractCandidateText(JSONObject()))
     }
 
     @Test

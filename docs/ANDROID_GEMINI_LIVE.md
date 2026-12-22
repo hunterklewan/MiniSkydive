@@ -1,6 +1,6 @@
 # Android Gemini Live + 50k Context + Shizuku + Thai UI (fork notes)
 
-This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.3-gemini-live`):
+This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.4-gemini-live`):
 
 ## 1. Gemini Live transport (`brain/GeminiLiveClient.kt`)
 
@@ -14,7 +14,7 @@ This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with
   - `sessionResumption = {}`
 - Each step converts the OpenAI-style message array (`ConversationMemory.buildOpenAIMessages()`) into Gemini `clientContent` turns with text and `inlineData` JPEG screenshots, merges consecutive same-role turns, streams transcript chunks into the existing action parser, and parses reflection JSON with the existing parser.
 - `RoutingLlmTransport` keeps the OpenAI-compatible HTTP client as the default/fallback.
-- Gemini API ASR mode (`asrMode = "gemini"`, radio **Gemini API (ใช้คีย์ LLM เดียวกัน รองรับภาษาไทย)**): transcribes each captured speech segment with the same `llmApiKey` via `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent?key=<key>` (default ASR model `gemini-2.5-flash`), sending the WAV segment as `inlineData` audio/wav with a verbatim transcript prompt. The parser reads `candidates[0].content.parts[].text`, skips `thought=true` parts and strips wrapping quotes. This works with Thai speech. External OpenAI-compatible ASR endpoints remain supported via the **API รู้จำเสียงภายนอก** option.
+- Gemini API ASR mode (`asrMode = "gemini"`, radio **Gemini API (ใช้คีย์ LLM เดียวกัน รองรับภาษาไทย)**): transcribes each captured speech segment with the same `llmApiKey` via `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent?key=<key>` (default ASR model `gemini-3.5-flash-lite` since 0.2.4; older saved `gemini-2.5-flash` is migrated automatically), sending the WAV segment as `inlineData` audio/wav with a verbatim transcript prompt. The parser reads `candidates[0].content.parts[].text`, skips `thought=true` parts and strips wrapping quotes. This works with Thai speech. External OpenAI-compatible ASR endpoints remain supported via the **API รู้จำเสียงภายนอก** option.
 - Note: this integration still uses per-turn text + screenshots (speech is transcribed locally/remotely first); it does not yet stream raw microphone audio full-duplex to Gemini Live.
 
 ## 2. 50,000-token rolling context with compression (`brain/ConversationMemory.kt`)
@@ -22,7 +22,7 @@ This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with
 - `DEFAULT_MAX_CONTEXT_TOKENS = 50_000`, `reserveOutputTokens = 4096`, `imageTokenEstimate = 900`.
 - Estimates prompt tokens (system prompt + archived summary + active turns + images + historical screenshot notes) using ASCII/4 and non-ASCII=1 approximation.
 - Compacts when the estimated prompt exceeds the 50k budget **or** the turn-count limit, rolling the oldest user/assistant pairs into the archived summary (`[ARCHIVED PHONE MEMORY SUMMARY]`), keeping summary lines capped at 40 and trimming oldest summary lines first in extreme cases.
-- Still attaches raw base64 images only for the most recent `keepRecentImages` (default 6) visual turns.
+- Still attaches raw base64 images only for the most recent `keepRecentImages` (default 2 since 0.2.4) visual turns.
 
 ## 3. Optional Shizuku backend + auto-enable Accessibility (`service/ShizukuShell.kt`)
 
@@ -46,6 +46,15 @@ GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the 
 ## 0.2.1 fix
 
 `0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
+
+## 0.2.4 changes (Phase 1 — faster worker models, voice reply, logs)
+
+- **Free worker-model playlist** in the Gemini card (`GeminiModelCatalog`): `gemini-3.5-flash-lite` (default, fastest, thinking `minimal`), `gemini-3.6-flash` (`low`), `gemini-3.8-flash` (`low`), `gemini-helium` (`low`), `gemini-4-hydrogen` (`low`), `gemini-3.1-flash-lite` (`minimal`). Tap a card to choose, or type a custom model id; thinking level is editable. Models without a `minimal` level (3.8 Flash, 4 Hydrogen) are upgraded to `low` automatically.
+- **Separate Live model and Worker model**: in Gemini mode, Live (`llmModel`, default `gemini-4-live`) handles the conversation, while the screen-control loop calls the normal Gemini REST API (`streamGenerateContent` / `generateContent`, same Gemini API key) through `GeminiApiClient` with the chosen worker model and `thinkingConfig` (`thinking_level` for 3.x/4, `thinking_budget=0` for 2.5).
+- **Voice reply (TTS)**: `FloatingCompanionService.onAssistantSay` now speaks assistant `say` replies with Android `TextToSpeech`, preferring Thai (`th-TH`) with a fallback to the default locale.
+- **Diagnostics log**: new file log `filesDir/miniskydive.log` (`AppLog`) records service/UI/state/STT/Say/TTS/Worker/Brain errors; a **บันทึกการทำงานล่าสุด (Log)** card on the main screen shows recent lines with refresh/clear buttons.
+- **Faster/smaller context**: recent screenshot attachments reduced from 6 to 2; default Gemini API ASR model moved from deprecated `gemini-2.5-flash` to `gemini-3.5-flash-lite`.
+- Release `0.2.4-gemini-live` (versionCode 6).
 
 ## 0.2.3 changes
 

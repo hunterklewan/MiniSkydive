@@ -163,6 +163,7 @@ class SkydiveMobileBrain(
                     return@launch
                 }
                 val msg = (e.message ?: "คำขอล้มเหลว").take(140)
+                AppLog.log("Brain", "error: ${e.message ?: e.javaClass.simpleName}")
                 bridge.onAssistantSay("เรียกโมเดลผิดพลาด: $msg")
                 bridge.onStateChanged(
                     if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
@@ -181,6 +182,10 @@ class SkydiveMobileBrain(
     private suspend fun runClosedLoop(goal: String, myGen: Long) {
         val settings = settingsProvider()
         val geminiLive = AppPreferences.normalizeLlmMode(settings.llmMode) == "gemini_live"
+        AppLog.log(
+            "Brain",
+            "goal=\"${goal.take(120)}\" mode=${settings.llmMode} worker=${settings.workerModel} thinking=${settings.workerThinkingLevel}"
+        )
         if (geminiLive) {
             if (AppPreferences.sanitizeAsciiField(settings.llmApiKey).isBlank()) {
                 bridge.onAssistantSay("กรุณากรอก API Key และชื่อโมเดล Gemini Live ในการตั้งค่า MiniSkydive")
@@ -204,6 +209,7 @@ class SkydiveMobileBrain(
             kotlin.coroutines.coroutineContext.ensureActive()
             if (runGeneration.get() != myGen || isShutdown.get()) return
             bridge.onStateChanged(BrainState.WORKING, goal.take(32))
+            AppLog.log("Brain", "step=${totalSteps + 1} capture screen")
 
             val rawSnap = bridge.captureScreen()
             if (runGeneration.get() != myGen || isShutdown.get()) return

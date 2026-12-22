@@ -2,7 +2,9 @@ package ai.miniskydive.app.ui
 
 import ai.miniskydive.app.R
 import ai.miniskydive.app.brain.AgentSettings
+import ai.miniskydive.app.brain.AppLog
 import ai.miniskydive.app.brain.AppPreferences
+import ai.miniskydive.app.brain.GeminiModelCatalog
 import ai.miniskydive.app.service.FloatingCompanionService
 import ai.miniskydive.app.service.MiniSkydiveAccessibilityService
 import ai.miniskydive.app.service.ShizukuShell
@@ -12,6 +14,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -52,6 +55,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var llmKeyField: EditText
     private lateinit var llmModeOpenAiRadio: RadioButton
     private lateinit var llmModeGeminiRadio: RadioButton
+    private lateinit var workerSection: LinearLayout
+    private lateinit var workerModelField: EditText
+    private lateinit var workerThinkingField: EditText
+    private val workerPresetRows = mutableMapOf<String, TextView>()
+    private var logTextView: TextView? = null
 
     @Volatile
     private var shizukuAutoEnableInFlight = false
@@ -85,6 +93,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppLog.init(applicationContext)
         prefs = AppPreferences(this)
         window.statusBarColor = Color.parseColor("#0B0F19")
         setContentView(buildRootLayout())
@@ -95,6 +104,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissionBadges()
+        refreshLogView()
         tryAutoEnableAccessibilityViaShizuku(showToast = false)
     }
 
@@ -269,10 +279,61 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(2), 0, dp(4))
         })
 
+        workerSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        workerSection.addView(TextView(this).apply {
+            text = "Worker Model (สมองทำงานบนหน้าจอ) — โมเดลฟรีให้เลือก"
+            setTextColor(Color.parseColor("#A5B4FC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            paint.isFakeBoldText = true
+            setPadding(0, 0, 0, dp(3))
+        })
+        workerSection.addView(TextView(this).apply {
+            text = "ใช้คีย์ Gemini เดียวกัน อ่านหน้าจอและสั่งงานเป็น loop แยกจาก Live model — เลือกตามความเร็ว/ความฉลาด"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, 0, 0, dp(7))
+        })
+        for (preset in GeminiModelCatalog.WORKER_PRESETS) {
+            val row = TextView(this).apply {
+                text = "${preset.label}  ·  ${preset.badge}\n${preset.description}"
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setLineSpacing(0f, 1.08f)
+                setPadding(dp(11), dp(8), dp(11), dp(8))
+                background = cardDrawable("#0F172A", "#334155", 10f)
+                isClickable = true
+                setOnClickListener {
+                    workerModelField.setText(preset.id)
+                    workerThinkingField.setText(preset.thinkingLevel)
+                    refreshWorkerPresetStyles()
+                }
+            }
+            workerPresetRows[preset.id] = row
+            workerSection.addView(row, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) })
+        }
+        workerModelField = inputBox("gemini-3.5-flash-lite")
+        workerThinkingField = inputBox("minimal / low / medium / high")
+        workerSection.addView(labeledInputRow("Worker Model (แก้ไขเองได้)", workerModelField))
+        workerSection.addView(labeledInputRow("Thinking Level (minimal / low / medium / high)", workerThinkingField))
+        workerSection.addView(TextView(this).apply {
+            text = "โมเดล 2.5 ใช้ thinking budget; รุ่น 3.8 Flash / 4 Hydrogen ไม่รองรับ minimal ระบบจะปรับเป็น low ให้อัตโนมัติ"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, dp(1), 0, dp(4))
+        })
+        llmCard.addView(workerSection)
+
         fun applyLlmModeUi(gemini: Boolean) {
             llmUrlRow.visibility = if (gemini) View.GONE else View.VISIBLE
             llmUrlField.hint = if (gemini) "" else "https://api.example.com/v1"
             llmModelField.hint = if (gemini) "gemini-4-live" else "เช่น gemini-4-live หรือชื่อโมเดล"
+            workerSection.visibility = if (gemini) View.VISIBLE else View.GONE
         }
         llmModeGroup.setOnCheckedChangeListener { _, checkedId ->
             val gemini = checkedId == llmModeGeminiRadio.id
@@ -360,6 +421,35 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(10)
         })
 
+        val logCard = sectionCard("บันทึกการทำงานล่าสุด (Log)")
+        logTextView = TextView(this).apply {
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.MONOSPACE
+            setLineSpacing(0f, 1.06f)
+            setPadding(dp(9), dp(8), dp(9), dp(8))
+            background = cardDrawable("#0B1220", "#1E293B", 10f)
+            setTextIsSelectable(true)
+            text = "ยังไม่มีบันทึก"
+        }
+        logCard.addView(logTextView, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+        val logBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        logBtnRow.addView(actionChip("รีเฟรช log") { refreshLogView() })
+        logBtnRow.addView(actionChip("ล้าง log") {
+            AppLog.clear()
+            refreshLogView()
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { leftMargin = dp(8) })
+        logCard.addView(logBtnRow)
+        root.addView(logCard, cardParams())
+
         scroll.addView(root)
         return scroll
     }
@@ -368,12 +458,17 @@ class MainActivity : AppCompatActivity() {
         llmUrlField.setText(s.llmBaseUrl)
         llmModelField.setText(s.llmModel)
         llmKeyField.setText(s.llmApiKey)
+        workerModelField.setText(s.workerModel.ifBlank { GeminiModelCatalog.DEFAULT_WORKER_MODEL })
+        workerThinkingField.setText(s.workerThinkingLevel)
         shizukuToggle.isChecked = s.useShizuku
-        if (AppPreferences.normalizeLlmMode(s.llmMode) == "gemini_live") {
+        val geminiMode = AppPreferences.normalizeLlmMode(s.llmMode) == "gemini_live"
+        if (geminiMode) {
             llmModeGeminiRadio.isChecked = true
         } else {
             llmModeOpenAiRadio.isChecked = true
         }
+        workerSection.visibility = if (geminiMode) View.VISIBLE else View.GONE
+        refreshWorkerPresetStyles()
         asrUrlField.setText(s.asrEndpoint)
         asrModelField.setText(s.asrModel)
         asrKeyField.setText(s.asrApiKey)
@@ -393,6 +488,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshWorkerPresetStyles() {
+        if (!::workerModelField.isInitialized) return
+        val selected = GeminiModelCatalog.cleanModel(workerModelField.text?.toString())
+        for ((id, row) in workerPresetRows) {
+            val isSelected = id == selected
+            row.background = cardDrawable(
+                if (isSelected) "#1E1B4B" else "#0F172A",
+                if (isSelected) "#818CF8" else "#334155",
+                10f
+            )
+            row.setTextColor(Color.parseColor(if (isSelected) "#E0E7FF" else "#E2E8F0"))
+        }
+    }
+
+    private fun refreshLogView() {
+        val view = logTextView ?: return
+        val text = AppLog.recent(80)
+        view.text = text.ifBlank { "ยังไม่มีบันทึก — กดเริ่มผู้ช่วยแล้วลองใช้งานอีกครั้ง" }
+    }
+
     private fun applyAsrModeUi(mode: String) {
         remoteAsrBox.visibility = if (mode == "local") View.GONE else View.VISIBLE
         val gemini = mode == "gemini"
@@ -400,13 +515,13 @@ class MainActivity : AppCompatActivity() {
         asrKeyRow.visibility = if (gemini) View.GONE else View.VISIBLE
         val current = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty())
         if (gemini) {
-            asrModelField.hint = "gemini-2.5-flash"
-            if (current.isEmpty() || current.startsWith("FunAudioLLM/") || current.equals("whisper-1", ignoreCase = true)) {
-                asrModelField.setText("gemini-2.5-flash")
+            asrModelField.hint = GeminiModelCatalog.DEFAULT_ASR_MODEL
+            if (current.isEmpty() || current.startsWith("FunAudioLLM/") || current.equals("whisper-1", ignoreCase = true) || current == "gemini-2.5-flash") {
+                asrModelField.setText(GeminiModelCatalog.DEFAULT_ASR_MODEL)
             }
         } else if (mode == "remote") {
             asrModelField.hint = "FunAudioLLM/SenseVoiceSmall"
-            if (current == "gemini-2.5-flash") {
+            if (current == "gemini-2.5-flash" || current == GeminiModelCatalog.DEFAULT_ASR_MODEL) {
                 asrModelField.setText("FunAudioLLM/SenseVoiceSmall")
             }
         }
@@ -431,12 +546,21 @@ class MainActivity : AppCompatActivity() {
             maxSteps = existing.maxSteps,
             llmMode = if (gemini) "gemini_live" else "openai",
             useShizuku = shizukuToggle.isChecked,
+            workerModel = GeminiModelCatalog.cleanModel(workerModelField.text?.toString()).ifBlank {
+                GeminiModelCatalog.DEFAULT_WORKER_MODEL
+            },
+            workerThinkingLevel = GeminiModelCatalog.normalizeThinkingLevel(workerThinkingField.text?.toString()),
         )
     }
 
     private fun saveAndLaunchCompanion() {
         val settings = collectSettings()
         prefs.save(settings)
+        AppLog.log(
+            "UI",
+            "start mode=${settings.llmMode} live=${settings.llmModel} worker=${settings.workerModel} " +
+                "thinking=${settings.workerThinkingLevel} asr=${settings.asrMode}/${settings.asrModel}"
+        )
 
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, "กรุณาเปิดสิทธิ์ \"หน้าต่างลอย\" ก่อน", Toast.LENGTH_LONG).show()
@@ -462,7 +586,8 @@ class MainActivity : AppCompatActivity() {
         }
         val modeLabel = if (settings.llmMode == "gemini_live") "Gemini Live" else "OpenAI-compatible"
         val backendLabel = if (shizukuReady) "Shizuku" else "Accessibility"
-        Toast.makeText(this, "เริ่มแคปซูลลอย MiniSkydive แล้ว! โมเดล: $modeLabel · ระบบควบคุม: $backendLabel", Toast.LENGTH_LONG).show()
+        val workerSuffix = if (settings.llmMode == "gemini_live") " · Worker: ${settings.workerModel}" else ""
+        Toast.makeText(this, "เริ่มแคปซูลลอย MiniSkydive แล้ว! โมเดล: $modeLabel$workerSuffix · ระบบควบคุม: $backendLabel", Toast.LENGTH_LONG).show()
     }
 
     private fun stopCompanionService() {

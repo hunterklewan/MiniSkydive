@@ -54,7 +54,7 @@ You operate in two modes sharing this conversation memory:
 
 class ConversationMemory(
     private val maxTurnsBeforeCompaction: Int = 28,
-    private val keepRecentImages: Int = 6,
+    private val keepRecentImages: Int = 2,
     private val maxContextTokens: Int = DEFAULT_MAX_CONTEXT_TOKENS,
     private val reserveOutputTokens: Int = 4096,
     private val imageTokenEstimate: Int = 900,
