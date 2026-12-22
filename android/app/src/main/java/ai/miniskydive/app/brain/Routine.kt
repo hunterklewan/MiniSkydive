@@ -96,7 +96,7 @@ object RoutineParser {
             appName = appName,
             action = action,
             intervalMs = intervalMs,
-            displayLabel = "เลื่อนจอ$directionLabelทุก ${intervalLabel(intervalMs)}",
+            displayLabel = "เลื่อนจอ${directionLabel}ทุก ${intervalLabel(intervalMs)}",
         )
     }
 
