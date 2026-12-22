@@ -248,7 +248,7 @@ class VoiceInputController(
             if (!listeningEnabled.get()) return@launch
             val cfg = settingsProvider()
             try {
-                val text = if (cfg.asrMode == "remote" && cfg.asrEndpoint.isNotBlank()) {
+                val text = if (cfg.asrMode == "gemini" || (cfg.asrMode == "remote" && cfg.asrEndpoint.isNotBlank())) {
                     val pcm = floatsToPcm16Le(samples)
                     transport.transcribeWav(cfg, pcm, sampleRate)
                 } else {

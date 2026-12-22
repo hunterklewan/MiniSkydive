@@ -619,6 +619,29 @@ class SkydiveMobileBrainTest {
     }
 
     @Test
+    fun testGeminiAsrResponseParsing() {
+        val raw = JSONObject()
+            .put(
+                "candidates",
+                JSONArray().put(
+                    JSONObject().put(
+                        "content",
+                        JSONObject().put(
+                            "parts",
+                            JSONArray()
+                                .put(JSONObject().put("text", "hidden thought").put("thought", true))
+                                .put(JSONObject().put("text", "\"สวัสดีครับ\""))
+                        )
+                    )
+                )
+            ).toString()
+        assertEquals("สวัสดีครับ", GeminiLiveClient.parseGeminiTranscriptionResponse(raw))
+        assertEquals("", GeminiLiveClient.parseGeminiTranscriptionResponse("not json"))
+        assertEquals("", GeminiLiveClient.parseGeminiTranscriptionResponse("{}"))
+        assertEquals("gemini-2.5-flash", GeminiLiveClient.DEFAULT_ASR_MODEL)
+    }
+
+    @Test
     fun testLlmModeNormalization() {
         assertEquals("gemini_live", AppPreferences.normalizeLlmMode("gemini_live"))
         assertEquals("gemini_live", AppPreferences.normalizeLlmMode(" Gemini_Live "))

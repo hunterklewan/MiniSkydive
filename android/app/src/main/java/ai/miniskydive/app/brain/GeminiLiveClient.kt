@@ -1,13 +1,17 @@
 package ai.miniskydive.app.brain
 
+import okhttp3.Call
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,9 +31,11 @@ class GeminiLiveClient(
 
     private val activeSocket = AtomicReference<WebSocket?>(null)
     private val activeResult = AtomicReference<CompletableFuture<String>?>(null)
+    private val activeHttpCall = AtomicReference<Call?>(null)
 
     override fun cancelActiveCall() {
         activeResult.getAndSet(null)?.completeExceptionally(IOException("Cancelled"))
+        activeHttpCall.getAndSet(null)?.cancel()
         activeSocket.getAndSet(null)?.close(1000, "cancelled")
     }
 
@@ -69,7 +75,67 @@ class GeminiLiveClient(
         settings: AgentSettings,
         pcm16le: ByteArray,
         sampleRate: Int,
-    ): String = OpenAICompatibleClient(httpClient).transcribeWav(settings, pcm16le, sampleRate)
+    ): String {
+        val endpoint = AppPreferences.sanitizeAsciiField(settings.asrEndpoint)
+        return if (settings.asrMode == "gemini" || endpoint.isBlank()) {
+            transcribeWithGeminiApi(settings, pcm16le, sampleRate)
+        } else {
+            OpenAICompatibleClient(httpClient).transcribeWav(settings, pcm16le, sampleRate)
+        }
+    }
+
+    /**
+     * Thai-capable ASR using the same Google AI Studio / Gemini API key as Gemini Live.
+     * Sends a short 16 kHz WAV segment to generateContent with an audio inlineData part and
+     * asks for a verbatim transcript. Works with any Gemini model that accepts audio input.
+     */
+    internal fun transcribeWithGeminiApi(
+        settings: AgentSettings,
+        pcm16le: ByteArray,
+        sampleRate: Int,
+    ): String {
+        val key = AppPreferences.sanitizeAsciiField(settings.llmApiKey)
+        if (key.isBlank()) throw IOException("Gemini ASR requires an API Key (fill the Gemini API Key in MiniSkydive)")
+        var model = AppPreferences.sanitizeAsciiField(settings.asrModel).removePrefix("models/")
+        if (model.isBlank() || model.startsWith("FunAudioLLM/") || model.equals("SenseVoiceSmall", true) || model.equals("whisper-1", true)) {
+            model = DEFAULT_ASR_MODEL
+        }
+        val wav = OpenAICompatibleClient.buildWavBytes(pcm16le, sampleRate, 1)
+        val audioB64 = Base64.getEncoder().encodeToString(wav)
+        val payload = JSONObject()
+            .put("contents", JSONArray().put(JSONObject()
+                .put("role", "user")
+                .put("parts", JSONArray()
+                    .put(JSONObject().put("text", "Transcribe the spoken audio verbatim in its original language (Thai or English). Return only the transcript text, with no quotes, markdown or explanations."))
+                    .put(JSONObject().put("inlineData", JSONObject()
+                        .put("mimeType", "audio/wav")
+                        .put("data", audioB64))))))
+            .put("generationConfig", JSONObject()
+                .put("temperature", 0.0)
+                .put("maxOutputTokens", 256))
+        val url = "$GEMINI_API_BASE/$model:generateContent?key=$key"
+        val request = Request.Builder()
+            .url(url)
+            .header("Content-Type", "application/json")
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        val call = httpClient.newCall(request)
+        activeHttpCall.set(call)
+        try {
+            call.execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val msg = OpenAICompatibleClient.formatHttpError(resp.code, raw)
+                    throw IOException("Gemini ASR $msg")
+                }
+                val text = parseGeminiTranscriptionResponse(raw)
+                if (text.isBlank()) throw IOException("Gemini ASR returned empty transcript")
+                return text
+            }
+        } finally {
+            activeHttpCall.compareAndSet(call, null)
+        }
+    }
 
     private fun runTurn(
         settings: AgentSettings,
@@ -328,9 +394,32 @@ class GeminiLiveClient(
 
     companion object {
         const val DEFAULT_MODEL = "gemini-4-live"
+        const val DEFAULT_ASR_MODEL = "gemini-2.5-flash"
+        const val GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
         const val WS_ENDPOINT =
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val RESPONSE_TIMEOUT_SECONDS = 65L
+        private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
+        internal fun parseGeminiTranscriptionResponse(raw: String): String {
+            return try {
+                val root = JSONObject(raw)
+                val candidates = root.optJSONArray("candidates") ?: return ""
+                val parts = candidates.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts") ?: return ""
+                val sb = StringBuilder()
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (p.optBoolean("thought", false)) continue
+                    val t = p.optString("text", "")
+                    if (t.isNotEmpty()) sb.append(t)
+                }
+                sb.toString().trim().trim('"').trim()
+            } catch (_: Exception) {
+                ""
+            }
+        }
 
         internal fun modelNeedsAudioOutput(model: String): Boolean {
             val m = model.lowercase().removePrefix("models/")
@@ -369,7 +458,12 @@ class RoutingLlmTransport(
         settings: AgentSettings,
         pcm16le: ByteArray,
         sampleRate: Int,
-    ): String = target(settings).transcribeWav(settings, pcm16le, sampleRate)
+    ): String {
+        if (settings.asrMode == "gemini") {
+            return gemini.transcribeWav(settings, pcm16le, sampleRate)
+        }
+        return target(settings).transcribeWav(settings, pcm16le, sampleRate)
+    }
 
     override fun cancelActiveCall() {
         openAi.cancelActiveCall()

@@ -75,6 +75,9 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var asrLocalRadio: RadioButton
     private lateinit var asrRemoteRadio: RadioButton
+    private lateinit var asrGeminiRadio: RadioButton
+    private lateinit var asrUrlRow: View
+    private lateinit var asrKeyRow: View
     private lateinit var remoteAsrBox: LinearLayout
     private lateinit var asrUrlField: EditText
     private lateinit var asrModelField: EditText
@@ -301,8 +304,15 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
         }
+        asrGeminiRadio = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = "Gemini API (ใช้คีย์ LLM เดียวกัน รองรับภาษาไทย)"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        }
         radioGroup.addView(asrLocalRadio)
         radioGroup.addView(asrRemoteRadio)
+        radioGroup.addView(asrGeminiRadio)
         asrCard.addView(radioGroup)
 
         remoteAsrBox = LinearLayout(this).apply {
@@ -313,16 +323,23 @@ class MainActivity : AppCompatActivity() {
         asrUrlField = inputBox("https://api.siliconflow.cn/v1/audio/transcriptions")
         asrModelField = inputBox("FunAudioLLM/SenseVoiceSmall")
         asrKeyField = inputBox("ASR Key แยก (เว้นว่างเพื่อใช้ LLM Key)", secret = true)
-        remoteAsrBox.addView(labeledInputRow("ASR URL", asrUrlField))
+        asrUrlRow = labeledInputRow("ASR URL", asrUrlField)
+        remoteAsrBox.addView(asrUrlRow)
         remoteAsrBox.addView(labeledInputRow("ASR Model", asrModelField))
-        remoteAsrBox.addView(labeledInputRow("ASR Key", asrKeyField))
+        asrKeyRow = labeledInputRow("ASR Key", asrKeyField)
+        remoteAsrBox.addView(asrKeyRow)
         asrCard.addView(remoteAsrBox)
 
         radioGroup.setOnCheckedChangeListener { _, checkedId ->
-            remoteAsrBox.visibility = if (checkedId == asrRemoteRadio.id) View.VISIBLE else View.GONE
+            val mode = when (checkedId) {
+                asrRemoteRadio.id -> "remote"
+                asrGeminiRadio.id -> "gemini"
+                else -> "local"
+            }
+            applyAsrModeUi(mode)
         }
         asrCard.addView(TextView(this).apply {
-            text = "หมายเหตุ: SenseVoice ในเครื่องรองรับ จีน/อังกฤษ/ญี่ปุ่น/เกาหลี/กวางตุ้ง แต่ไม่รองรับเสียงภาษาไทย — ถ้าต้องพูดภาษาไทยให้เลือก API ภายนอก"
+            text = "หมายเหตุ: SenseVoice ในเครื่องรองรับ จีน/อังกฤษ/ญี่ปุ่น/เกาหลี/กวางตุ้ง แต่ไม่รองรับเสียงภาษาไทย — ถ้าต้องพูดภาษาไทยให้เลือก Gemini API (ใช้คีย์ LLM) หรือ API ภายนอก"
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             setPadding(0, dp(8), 0, 0)
@@ -360,12 +377,38 @@ class MainActivity : AppCompatActivity() {
         asrUrlField.setText(s.asrEndpoint)
         asrModelField.setText(s.asrModel)
         asrKeyField.setText(s.asrApiKey)
-        if (s.asrMode == "remote") {
-            asrRemoteRadio.isChecked = true
-            remoteAsrBox.visibility = View.VISIBLE
-        } else {
-            asrLocalRadio.isChecked = true
-            remoteAsrBox.visibility = View.GONE
+        when (s.asrMode) {
+            "gemini" -> {
+                asrGeminiRadio.isChecked = true
+                applyAsrModeUi("gemini")
+            }
+            "remote" -> {
+                asrRemoteRadio.isChecked = true
+                applyAsrModeUi("remote")
+            }
+            else -> {
+                asrLocalRadio.isChecked = true
+                applyAsrModeUi("local")
+            }
+        }
+    }
+
+    private fun applyAsrModeUi(mode: String) {
+        remoteAsrBox.visibility = if (mode == "local") View.GONE else View.VISIBLE
+        val gemini = mode == "gemini"
+        asrUrlRow.visibility = if (gemini) View.GONE else View.VISIBLE
+        asrKeyRow.visibility = if (gemini) View.GONE else View.VISIBLE
+        val current = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty())
+        if (gemini) {
+            asrModelField.hint = "gemini-2.5-flash"
+            if (current.isEmpty() || current.startsWith("FunAudioLLM/") || current.equals("whisper-1", ignoreCase = true)) {
+                asrModelField.setText("gemini-2.5-flash")
+            }
+        } else if (mode == "remote") {
+            asrModelField.hint = "FunAudioLLM/SenseVoiceSmall"
+            if (current == "gemini-2.5-flash") {
+                asrModelField.setText("FunAudioLLM/SenseVoiceSmall")
+            }
         }
     }
 
@@ -376,7 +419,11 @@ class MainActivity : AppCompatActivity() {
             llmBaseUrl = AppPreferences.sanitizeAsciiField(llmUrlField.text?.toString().orEmpty()),
             llmModel = AppPreferences.sanitizeAsciiField(llmModelField.text?.toString().orEmpty()),
             llmApiKey = AppPreferences.sanitizeAsciiField(llmKeyField.text?.toString().orEmpty()),
-            asrMode = if (asrRemoteRadio.isChecked) "remote" else "local",
+            asrMode = when {
+                asrGeminiRadio.isChecked -> "gemini"
+                asrRemoteRadio.isChecked -> "remote"
+                else -> "local"
+            },
             asrEndpoint = AppPreferences.sanitizeAsciiField(asrUrlField.text?.toString().orEmpty()),
             asrModel = AppPreferences.sanitizeAsciiField(asrModelField.text?.toString().orEmpty()),
             asrApiKey = AppPreferences.sanitizeAsciiField(asrKeyField.text?.toString().orEmpty()),

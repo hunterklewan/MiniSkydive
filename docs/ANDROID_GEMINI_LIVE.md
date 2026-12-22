@@ -1,6 +1,6 @@
 # Android Gemini Live + 50k Context + Shizuku + Thai UI (fork notes)
 
-This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.2-gemini-live`):
+This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.3-gemini-live`):
 
 ## 1. Gemini Live transport (`brain/GeminiLiveClient.kt`)
 
@@ -13,7 +13,8 @@ This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with
   - `contextWindowCompression.slidingWindow = {}` (server-side compression)
   - `sessionResumption = {}`
 - Each step converts the OpenAI-style message array (`ConversationMemory.buildOpenAIMessages()`) into Gemini `clientContent` turns with text and `inlineData` JPEG screenshots, merges consecutive same-role turns, streams transcript chunks into the existing action parser, and parses reflection JSON with the existing parser.
-- `RoutingLlmTransport` keeps the OpenAI-compatible HTTP client as the default/fallback, and reuses the OpenAI client for remote ASR.
+- `RoutingLlmTransport` keeps the OpenAI-compatible HTTP client as the default/fallback.
+- Gemini API ASR mode (`asrMode = "gemini"`, radio **Gemini API (ใช้คีย์ LLM เดียวกัน รองรับภาษาไทย)**): transcribes each captured speech segment with the same `llmApiKey` via `POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent?key=<key>` (default ASR model `gemini-2.5-flash`), sending the WAV segment as `inlineData` audio/wav with a verbatim transcript prompt. The parser reads `candidates[0].content.parts[].text`, skips `thought=true` parts and strips wrapping quotes. This works with Thai speech. External OpenAI-compatible ASR endpoints remain supported via the **API รู้จำเสียงภายนอก** option.
 - Note: this integration still uses per-turn text + screenshots (speech is transcribed locally/remotely first); it does not yet stream raw microphone audio full-duplex to Gemini Live.
 
 ## 2. 50,000-token rolling context with compression (`brain/ConversationMemory.kt`)
@@ -36,7 +37,7 @@ This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with
 - Main UI, floating capsule controls, notifications, voice errors, status messages, accessibility service description, and instant stop/exit/clear phrases are localized to Thai. Existing Chinese/English phrases remain supported.
 - API Key hint is `AIza... หรือ sk-...` (Google AI Studio keys `AIza...` work in Gemini Live mode).
 - Thai early-action handling: Thai prefixes (`เปิด`, `กลับ`, `เลื่อนลง`, `ปัดขึ้น`, ...) and politeness particles (`ครับ`, `ค่ะ`, `นะ`, `หน่อย`, ...) are understood.
-- Important: the bundled offline SenseVoice-Small model supports Chinese/English/Japanese/Korean/Cantonese only, **not Thai**. For Thai voice commands choose the remote ASR option in the app and provide an ASR endpoint that supports Thai; the app UI, typed commands, and Gemini Live text/screenshot actions work with Thai regardless.
+- Important: the bundled offline SenseVoice-Small model supports Chinese/English/Japanese/Korean/Cantonese only, **not Thai**. For Thai voice commands choose **Gemini API (ใช้คีย์ LLM เดียวกัน รองรับภาษาไทย)** to reuse your Gemini key, or choose **API รู้จำเสียงภายนอก** with an endpoint that supports Thai. The app UI, typed commands, and Gemini Live text/screenshot actions work with Thai regardless.
 
 ## Build
 
@@ -45,6 +46,12 @@ GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the 
 ## 0.2.1 fix
 
 `0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
+
+## 0.2.3 changes
+
+- Added **Gemini API ASR** mode (`asrMode = "gemini"`): reuses the Gemini API key, default ASR model `gemini-2.5-flash`, `generateContent` with inline WAV audio, Thai speech supported, thought parts skipped.
+- ASR settings UI now has three choices: local SenseVoice, Gemini API (same key), or external OpenAI-compatible endpoint; model field switches default hint/values per mode.
+- Release `0.2.3-gemini-live` (versionCode 5).
 
 ## 0.2.2 changes
 
