@@ -1,0 +1,40 @@
+name: Publish MiniSkydive APK to release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Actions run id that produced miniskydive-gemini-live-debug-apk'
+        required: true
+      tag:
+        description: 'Release tag to attach the APK to'
+        required: true
+      asset_name:
+        description: 'GitHub release asset filename'
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download APK artifact from the build run
+        uses: actions/download-artifact@v4
+        with:
+          name: miniskydive-gemini-live-debug-apk
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Upload APK to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          mv dist/app-debug.apk "dist/${{ inputs.asset_name }}"
+          gh release upload "${{ inputs.tag }}" "dist/${{ inputs.asset_name }}" --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '{url: .url, assets: [.assets[] | {name, size, state: "attached"}]}'
