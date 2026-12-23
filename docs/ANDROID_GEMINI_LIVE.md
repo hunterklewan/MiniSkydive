@@ -1,6 +1,6 @@
 # Android Gemini Live + 50k Context + Shizuku + Thai UI (fork notes)
 
-This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.7-gemini-live`):
+This fork builds on the upstream Android preview app (`ai.miniskydive.app`) with these additions (current version `0.2.8-gemini-live`):
 
 ## 1. Gemini Live transport (`brain/GeminiLiveClient.kt`)
 
@@ -47,6 +47,14 @@ GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the 
 ## 0.2.1 fix
 
 `0.2.0-gemini-live` was built without the ONNX speech models staged into `android/app/src/main/assets/models`, so opening the offline speech engine failed with `VadConfig invalid: failed to create native Vad`. The workflow now downloads and bundles Silero VAD + SenseVoice-Small int8 and asserts their presence in the APK.
+
+## 0.2.8 changes (Phase 3c — wake word "ไอโบ" + post-wake session management)
+
+- **Wake word standby (default on, zero token)**: while standing by, Silero VAD cuts speech and the already-bundled offline **Typhoon Thai ASR** checks only for the selected wake word — local CPU, no network, 0 Gemini/worker tokens. Ambient speech that does not contain the wake word is logged under `Wake` and ignored (it no longer interrupts routines or the assistant). Note: this uses the embedded Thai decoder rather than a separate always-on hotword model, so it supports arbitrary Thai/English wake words (including **ไอโบ**) without extra downloads; speech segments still invoke Typhoon once on-device.
+- **Default wake word `ไอโบ`** (`WakeWordMatcher`): presets **ไอโบ**, **จาร์วิส**, **โบโบ**, **ฮัลโหล**, multi-select checkboxes plus an editable custom list (comma/newline separated). Matching tolerates spaces between syllables ("ไอ โบ"), common ASR spellings/aliases (`ไอบอ`, `จาวิส`, `jarvis`), and strips leading polite particles (`ครับ`, `ค่ะ`, `นะ`, ...) from the command.
+- **Post-wake session (Jarvis-style)**: saying just "ไอโบ" plays a short notification tone, shows the bubble **ปลุกแล้ว: ไอโบ — พูดคำสั่งต่อได้เลย** and enters an awake session for the configurable follow-up window (default **25 s**, 10–120 s in settings). In the awake session commands work without repeating the wake word; every command, local/routine action or assistant reply resets the idle timer. Saying "ไอโบ เปิด facebook" in one breath wakes and runs the stripped command immediately; saying the wake word while already awake just refreshes the window. When the window expires, the app logs `Wake standby reason=timeout` and returns to standby. Full reset, pausing voice or service stop also ends the session.
+- **UI**: capsule badge shows amber **● พร้อมปลุก "<word>"** in standby and green **● ปลุกแล้ว · ฟังคำสั่ง** while awake; the ongoing notification shows the wake state. Settings has a new card **คำปลุกและโหมดสนทนาต่อเนื่อง (Wake Word)** with the on/off toggle (off = old always-listening behavior), preset checkboxes, custom wake-word field and follow-up seconds. Works with any ASR mode for awake commands (Typhoon/Gemini recommended for Thai; standby detection is always local Thai).
+- Release `0.2.8-gemini-live` (versionCode 10).
 
 ## 0.2.7 changes (Phase 3b — Gemini 4 Live native voice replies via AudioTrack)
 

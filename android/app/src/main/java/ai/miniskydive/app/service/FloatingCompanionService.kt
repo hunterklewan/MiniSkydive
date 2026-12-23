@@ -18,6 +18,7 @@ import ai.miniskydive.app.brain.RoutingLlmTransport
 import ai.miniskydive.app.brain.ScreenSnapshot
 import ai.miniskydive.app.brain.SkydiveMobileBrain
 import ai.miniskydive.app.brain.TapTargetResolver
+import ai.miniskydive.app.brain.WakeWordMatcher
 import ai.miniskydive.app.ui.InkOverlayView
 import ai.miniskydive.app.ui.MainActivity
 import android.Manifest
@@ -33,6 +34,8 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -98,6 +101,11 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     @Volatile
     private var activeRoutineLabel: String? = null
     private var lastBrainState: BrainState = BrainState.IDLE
+    @Volatile
+    private var wakeSessionActive: Boolean = false
+    private var wakeSessionWord: String = ""
+    private var wakeTimeoutRunnable: Runnable? = null
+    private var wakeTone: ToneGenerator? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -137,7 +145,11 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             onSpeechStart = {
                 mainHandler.post {
                     if (!isRunningService) return@post
-                    // Barge-in: any new speech stops a running local routine immediately.
+                    // While waiting for the wake word, ambient speech must never stop a routine
+                    // or interrupt anything. Only act after the session has been woken.
+                    val wakeEnabled = prefs.load().wakeWordEnabled
+                    if (wakeEnabled && !wakeSessionActive) return@post
+                    // Barge-in: new speech in an active session stops a running local routine.
                     if (activeRoutineLabel != null) stopRoutine(announce = false, clearStore = true)
                     if (!brain.isLiveListening()) return@post
                     brain.onVoiceSpeechDetected()
@@ -146,14 +158,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             onTranscript = { text, isPartial ->
                 mainHandler.post {
                     if (!isRunningService || !brain.isLiveListening()) return@post
-                    if (!isPartial) {
-                        AppLog.log("STT", "heard: ${text.take(160)}")
-                        // A finished user utterance interrupts any assistant voice output.
-                        stopVoiceOutput()
-                    }
-                    if (handleLocalUtterance(text, isPartial)) return@post
-                    showFloatingBubble("เสียง: $text", autoHideMs = 4500L)
-                    brain.onUserUtterance(text, isPartial = isPartial)
+                    handleVoiceTranscript(text, isPartial)
                 }
             },
             onStatusError = { err ->
@@ -162,6 +167,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                     AppLog.log("Error", err)
                     showFloatingBubble(err, autoHideMs = 6000L)
                 }
+            },
+            isWakeStandby = {
+                prefs.load().wakeWordEnabled && !wakeSessionActive
             }
         )
 
@@ -217,6 +225,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         MiniSkydiveAccessibilityService.overlayVisibilityHook = null
         routineStore.clear()
         routineScheduler.cancelSilently()
+        wakeSessionActive = false
+        wakeTimeoutRunnable = null
+        releaseWakeTone()
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
@@ -238,6 +249,9 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         MiniSkydiveAccessibilityService.overlayVisibilityHook = null
         if (::routineStore.isInitialized) routineStore.clear()
         if (::routineScheduler.isInitialized) routineScheduler.cancelSilently()
+        wakeSessionActive = false
+        wakeTimeoutRunnable = null
+        releaseWakeTone()
         mainHandler.removeCallbacksAndMessages(null)
         voiceController.release()
         brain.shutdown()
@@ -259,6 +273,114 @@ class FloatingCompanionService : Service(), ExecutorBridge {
 
     private fun isScreenInteractive(): Boolean =
         (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+
+    /**
+     * Post-wake session management:
+     * - standby (wake enabled, not woken): only a local wake-word match can wake; ambient speech is ignored.
+     * - awake: utterances are commands without repeating the wake word; a leading wake word is stripped,
+     *   and the follow-up window is refreshed after every command/reply until it times out back to standby.
+     * - wake disabled: legacy always-listening behavior.
+     */
+    private fun handleVoiceTranscript(text: String, isPartial: Boolean) {
+        val settings = prefs.load()
+        if (settings.wakeWordEnabled) {
+            if (isPartial) {
+                if (!wakeSessionActive) return
+                if (handleLocalUtterance(text, true)) return
+                brain.onUserUtterance(text, isPartial = true)
+                return
+            }
+            if (!wakeSessionActive) {
+                val match = WakeWordMatcher.match(text, settings.wakeWords)
+                if (match == null) {
+                    AppLog.log("Wake", "standby ignored: ${text.take(60)}")
+                    return
+                }
+                AppLog.log("Wake", "detected=${match.word} cmd=${match.command.take(60)}")
+                stopVoiceOutput()
+                enterWakeSession(match.word, announce = match.command.isEmpty())
+                if (match.command.isEmpty()) return
+                processFinalVoiceUtterance(match.command, source = "wake")
+                return
+            }
+            val leading = WakeWordMatcher.matchLeading(text, settings.wakeWords)
+            if (leading != null) {
+                touchWakeSession()
+                if (leading.command.isEmpty()) {
+                    showFloatingBubble("ปลุกอยู่แล้ว: ${leading.word} — พูดคำสั่งได้เลย", autoHideMs = 3000L)
+                    return
+                }
+                processFinalVoiceUtterance(leading.command, source = "wake")
+                return
+            }
+            processFinalVoiceUtterance(text, source = "active")
+            return
+        }
+        if (!isPartial) {
+            processFinalVoiceUtterance(text, source = "voice")
+            return
+        }
+        if (handleLocalUtterance(text, true)) return
+        brain.onUserUtterance(text, isPartial = true)
+    }
+
+    private fun processFinalVoiceUtterance(text: String, source: String) {
+        AppLog.log("STT", "heard($source): ${text.take(160)}")
+        // A finished command interrupts assistant voice output and keeps the wake session alive.
+        stopVoiceOutput()
+        touchWakeSession()
+        if (handleLocalUtterance(text, false)) return
+        showFloatingBubble("เสียง: $text", autoHideMs = 4500L)
+        brain.onUserUtterance(text, isPartial = false)
+    }
+
+    private fun enterWakeSession(word: String, announce: Boolean) {
+        val wasActive = wakeSessionActive
+        wakeSessionActive = true
+        wakeSessionWord = word
+        playWakeTone()
+        if (!wasActive) {
+            AppLog.log("Wake", "awake word=$word followUp=${prefs.load().wakeFollowUpSec}s")
+        }
+        if (announce) {
+            showFloatingBubble("ปลุกแล้ว: $word — พูดคำสั่งต่อได้เลย (ไม่ต้องพูดคำปลุกซ้ำ)", autoHideMs = 3500L)
+        }
+        touchWakeSession()
+        refreshRoutineUi()
+    }
+
+    private fun touchWakeSession() {
+        if (!wakeSessionActive) return
+        val timeoutMs = prefs.load().wakeFollowUpSec.coerceIn(10, 120) * 1000L
+        wakeTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable { endWakeSession("timeout") }
+        wakeTimeoutRunnable = r
+        mainHandler.postDelayed(r, timeoutMs)
+    }
+
+    private fun endWakeSession(reason: String) {
+        wakeTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        wakeTimeoutRunnable = null
+        if (!wakeSessionActive) return
+        wakeSessionActive = false
+        wakeSessionWord = ""
+        AppLog.log("Wake", "standby reason=$reason")
+        refreshRoutineUi()
+    }
+
+    private fun playWakeTone() {
+        try {
+            val tone = wakeTone ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 65).also { wakeTone = it }
+            tone.startTone(ToneGenerator.TONE_PROP_ACK, 140)
+        } catch (e: Exception) {
+            AppLog.log("Wake", "tone failed: ${e.message}")
+        }
+    }
+
+    private fun releaseWakeTone() {
+        runCatching { wakeTone?.release() }
+        wakeTone = null
+    }
 
     private fun handleLocalUtterance(text: String, isPartial: Boolean): Boolean {
         if (isPartial) {
@@ -297,6 +419,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
 
     private fun performFullReset(source: String, announce: Boolean) {
         stopVoiceOutput()
+        endWakeSession("reset")
         stopRoutine(announce = false, clearStore = true)
         brain.resetConversation(source)
         voiceController.resetVad()
@@ -395,7 +518,16 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         val routine = activeRoutineLabel
-        val text = if (routine != null) "Routine: $routine · ทำงานอัตโนมัติ (0 โทเค็น)" else "แคปซูลลอยทำงานอยู่ · แตะเพื่อหยุดหรือออกได้ทุกเมื่อ"
+        val settings = prefs.load()
+        val wakeText = if (settings.wakeWordEnabled) {
+            val primary = WakeWordMatcher.primaryWord(settings.wakeWords)
+            if (wakeSessionActive) "ปลุกแล้ว: $primary · รอคำสั่งต่อ" else "พร้อมปลุก \"$primary\" · พูดคำปลุกแล้วสั่งงาน"
+        } else null
+        val text = when {
+            routine != null -> "Routine: $routine · ทำงานอัตโนมัติ (0 โทเค็น)"
+            wakeText != null -> "$wakeText · 0 โทเค็น"
+            else -> "แคปซูลลอยทำงานอยู่ · แตะเพื่อหยุดหรือออกได้ทุกเมื่อ"
+        }
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(getString(R.string.app_name))
@@ -414,12 +546,21 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             showFloatingBubble("กรุณาอนุญาตไมโครโฟนในหน้าหลัก MiniSkydive", autoHideMs = 5000L)
             return
         }
+        if (!enable) {
+            endWakeSession("voice_off")
+        } else {
+            wakeTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            wakeTimeoutRunnable = null
+            wakeSessionActive = false
+            wakeSessionWord = ""
+        }
         brain.setLiveListening(enable)
         if (enable) {
             voiceController.start()
         } else {
             voiceController.stop()
         }
+        refreshRoutineUi()
     }
 
     private fun installOverlayWindows() {
@@ -831,6 +972,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
 
     override fun onAssistantSay(text: String) {
         mainHandler.post {
+            touchWakeSession()
             showFloatingBubble(text, autoHideMs = 10_000L)
             AppLog.log("Say", text.take(200))
             speakAssistant(text)
@@ -984,6 +1126,23 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             badge.setTextColor(Color.parseColor("#38BDF8"))
             badge.background = roundedBg("#2438BDF8", "#38BDF8", radiusDp = 18f, strokeDp = 1f)
             stopButton?.visibility = View.VISIBLE
+            return
+        }
+        val settings = prefs.load()
+        if (settings.wakeWordEnabled && brain.isLiveListening() &&
+            lastBrainState != BrainState.WORKING && lastBrainState != BrainState.PLANNING
+        ) {
+            if (wakeSessionActive) {
+                badge.text = "● ปลุกแล้ว · ฟังคำสั่ง"
+                badge.setTextColor(Color.parseColor("#10B981"))
+                badge.background = roundedBg("#2610B981", "#10B981", radiusDp = 18f, strokeDp = 1f)
+            } else {
+                val primary = WakeWordMatcher.primaryWord(settings.wakeWords)
+                badge.text = "● พร้อมปลุก \"$primary\""
+                badge.setTextColor(Color.parseColor("#F59E0B"))
+                badge.background = roundedBg("#24F59E0B", "#F59E0B", radiusDp = 18f, strokeDp = 1f)
+            }
+            stopButton?.visibility = View.GONE
             return
         }
         val (title, fg, border) = when (lastBrainState) {

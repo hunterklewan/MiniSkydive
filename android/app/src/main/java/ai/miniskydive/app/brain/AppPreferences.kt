@@ -20,6 +20,9 @@ data class AgentSettings(
     val workerModel: String = GeminiModelCatalog.DEFAULT_WORKER_MODEL, // Gemini screen-worker model (free tier choice)
     val workerThinkingLevel: String = "minimal", // minimal | low | medium | high
     val liveVoiceReply: Boolean = true, // speak replies through Gemini Live native audio (TTS fallback)
+    val wakeWordEnabled: Boolean = true, // standby until selected wake word is heard (local Thai ASR, 0 quota)
+    val wakeWords: String = WakeWordMatcher.DEFAULT_WAKE_WORD, // comma-separated selected wake words
+    val wakeFollowUpSec: Int = 25, // seconds to stay awake for follow-up commands after waking
 )
 
 class AppPreferences(context: Context) {
@@ -60,6 +63,12 @@ class AppPreferences(context: Context) {
                 prefs.getString("worker_thinking_level", "minimal")
             ),
             liveVoiceReply = prefs.getBoolean("live_voice_reply", true),
+            wakeWordEnabled = prefs.getBoolean("wake_word_enabled", true),
+            wakeWords = WakeWordMatcher.serializeWords(
+                prefs.getString("wake_words", WakeWordMatcher.DEFAULT_WAKE_WORD)
+                    ?: WakeWordMatcher.DEFAULT_WAKE_WORD
+            ),
+            wakeFollowUpSec = (prefs.getInt("wake_follow_up_sec", 25)).coerceIn(10, 120),
         )
     }
 
@@ -79,6 +88,9 @@ class AppPreferences(context: Context) {
             .putString("worker_model", GeminiModelCatalog.cleanModel(s.workerModel).ifBlank { GeminiModelCatalog.DEFAULT_WORKER_MODEL })
             .putString("worker_thinking_level", GeminiModelCatalog.normalizeThinkingLevel(s.workerThinkingLevel))
             .putBoolean("live_voice_reply", s.liveVoiceReply)
+            .putBoolean("wake_word_enabled", s.wakeWordEnabled)
+            .putString("wake_words", WakeWordMatcher.serializeWords(s.wakeWords))
+            .putInt("wake_follow_up_sec", s.wakeFollowUpSec.coerceIn(10, 120))
             .apply()
     }
 

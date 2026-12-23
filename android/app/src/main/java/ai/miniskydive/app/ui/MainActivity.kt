@@ -5,6 +5,7 @@ import ai.miniskydive.app.brain.AgentSettings
 import ai.miniskydive.app.brain.AppLog
 import ai.miniskydive.app.brain.AppPreferences
 import ai.miniskydive.app.brain.GeminiModelCatalog
+import ai.miniskydive.app.brain.WakeWordMatcher
 import ai.miniskydive.app.service.FloatingCompanionService
 import ai.miniskydive.app.service.MiniSkydiveAccessibilityService
 import ai.miniskydive.app.service.ShizukuShell
@@ -92,6 +93,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var asrUrlField: EditText
     private lateinit var asrModelField: EditText
     private lateinit var asrKeyField: EditText
+    private lateinit var wakeWordToggle: CheckBox
+    private val wakePresetChecks = mutableMapOf<String, CheckBox>()
+    private lateinit var wakeWordsField: EditText
+    private lateinit var wakeFollowUpField: EditText
+    private var wakePresetUpdating = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -433,6 +439,52 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(asrCard, cardParams())
 
+        // 3b. Wake word + post-wake follow-up session
+        val wakeCard = sectionCard("คำปลุกและโหมดสนทนาต่อเนื่อง (Wake Word)")
+        wakeWordToggle = CheckBox(this).apply {
+            text = "เปิดใช้คำปลุก — สแตนบายรอฟังคำปลุก (ถอดเสียงไทยในเครื่อง 0 โทเค็น)\nปิด = ฟังทุกคำสั่งตลอดเวลาแบบเดิม"
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            isChecked = true
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        wakeCard.addView(wakeWordToggle)
+        wakeCard.addView(TextView(this).apply {
+            text = "เลือกคำปลุก (เลือกได้หลายคำ หรือพิมพ์คำกำหนดเองด้านล่าง)"
+            setTextColor(Color.parseColor("#94A3B8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(0, dp(4), 0, dp(2))
+        })
+        val wakePresetBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (word in WakeWordMatcher.PRESET_WAKE_WORDS) {
+            val cb = CheckBox(this).apply {
+                text = word + if (word == WakeWordMatcher.DEFAULT_WAKE_WORD) "  (ค่าเริ่มต้น)" else ""
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setPadding(0, 0, 0, 0)
+                setOnCheckedChangeListener { _, _ ->
+                    if (!wakePresetUpdating) updateWakeWordsFromPresets()
+                }
+            }
+            wakePresetChecks[word] = cb
+            wakePresetBox.addView(cb)
+        }
+        wakeCard.addView(wakePresetBox)
+        wakeWordsField = inputBox("ไอโบ, จาร์วิส (คั่นด้วย , หรือขึ้นบรรทัดใหม่)")
+        wakeWordsField.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus && ::wakeWordsField.isInitialized) refreshWakePresetChecks()
+        }
+        wakeCard.addView(labeledInputRow("คำปลุกทั้งหมด (แก้ไข/เพิ่มเองได้)", wakeWordsField))
+        wakeFollowUpField = inputBox("25").apply { inputType = InputType.TYPE_CLASS_NUMBER }
+        wakeCard.addView(labeledInputRow("เวลารอคำสั่งต่อเนื่องหลังปลุก (วินาที 10–120)", wakeFollowUpField))
+        wakeCard.addView(TextView(this).apply {
+            text = "หลังพูดคำปลุก แอปจะเล่นเสียงติ๊งและเปิดหน้าต่างสนทนา: พูดคำสั่งต่อได้ทันทีโดยไม่ต้องพูดคำปลุกซ้ำ (หรือพูดพร้อมกัน เช่น \"ไอโบ เปิด facebook\" ก็ได้) หลังตอบหรือสั่งงานเสร็จจะรอคำสั่งต่อจนครบเวลาแล้วกลับไปสแตนบายอัตโนมัติ — เงียบ/ไม่มีคำสั่งจะไม่เรียกโมเดล ใช้ Typhoon ในเครื่องตอนสแตนบายจึงไม่กินโทเค็นและไม่ต้องต่อเน็ต (โหมดคำสั่งหลังปลุกใช้การรู้จำเสียงด้านบน แนะนำ Typhoon/Gemini สำหรับภาษาไทย)"
+            setTextColor(Color.parseColor("#64748B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(0, dp(6), 0, 0)
+        })
+        root.addView(wakeCard, cardParams())
+
         // 4. Launch / Stop Buttons
         val launchBtn = primaryButton("บันทึกและเริ่ม", "#4F46E5", "#06B6D4") {
             saveAndLaunchCompanion()
@@ -531,6 +583,30 @@ class MainActivity : AppCompatActivity() {
                 applyAsrModeUi("local_th")
             }
         }
+        wakeWordToggle.isChecked = s.wakeWordEnabled
+        wakeWordsField.setText(s.wakeWords)
+        wakeFollowUpField.setText(s.wakeFollowUpSec.toString())
+        refreshWakePresetChecks()
+    }
+
+    private fun refreshWakePresetChecks() {
+        if (!::wakeWordsField.isInitialized) return
+        val selected = WakeWordMatcher.parseWords(wakeWordsField.text?.toString()).map { it.replace(" ", "") }.toSet()
+        wakePresetUpdating = true
+        for ((word, cb) in wakePresetChecks) {
+            cb.isChecked = selected.contains(word.replace(" ", ""))
+        }
+        wakePresetUpdating = false
+    }
+
+    private fun updateWakeWordsFromPresets() {
+        if (wakePresetUpdating || !::wakeWordsField.isInitialized) return
+        val selected = WakeWordMatcher.PRESET_WAKE_WORDS.filter { wakePresetChecks[it]?.isChecked == true }
+        val current = WakeWordMatcher.parseWords(wakeWordsField.text?.toString())
+        val custom = current.filter { it.replace(" ", "") !in WakeWordMatcher.PRESET_WAKE_WORDS.map { p -> p.replace(" ", "") } }
+        val merged = (selected + custom).ifEmpty { listOf(WakeWordMatcher.DEFAULT_WAKE_WORD) }
+        wakeWordsField.setText(WakeWordMatcher.serializeWords(merged.joinToString(",")))
+        refreshWakePresetChecks()
     }
 
     private fun refreshWorkerPresetStyles() {
@@ -599,6 +675,10 @@ class MainActivity : AppCompatActivity() {
             },
             workerThinkingLevel = GeminiModelCatalog.normalizeThinkingLevel(workerThinkingField.text?.toString()),
             liveVoiceReply = liveVoiceToggle.isChecked,
+            wakeWordEnabled = wakeWordToggle.isChecked,
+            wakeWords = WakeWordMatcher.serializeWords(wakeWordsField.text?.toString()),
+            wakeFollowUpSec = wakeFollowUpField.text?.toString()?.trim()?.toIntOrNull()?.coerceIn(10, 120)
+                ?: existing.wakeFollowUpSec,
         )
     }
 
@@ -609,7 +689,8 @@ class MainActivity : AppCompatActivity() {
             "UI",
             "start mode=${settings.llmMode} live=${settings.llmModel} worker=${settings.workerModel} " +
                 "thinking=${settings.workerThinkingLevel} asr=${settings.asrMode}/${settings.asrModel} " +
-                "liveVoice=${settings.liveVoiceReply}"
+                "liveVoice=${settings.liveVoiceReply} wake=${settings.wakeWordEnabled}/${settings.wakeWords} " +
+                "follow=${settings.wakeFollowUpSec}s"
         )
 
         if (!Settings.canDrawOverlays(this)) {
@@ -637,7 +718,8 @@ class MainActivity : AppCompatActivity() {
         val modeLabel = if (settings.llmMode == "gemini_live") "Gemini Live" else "OpenAI-compatible"
         val backendLabel = if (shizukuReady) "Shizuku" else "Accessibility"
         val workerSuffix = if (settings.llmMode == "gemini_live") " · Worker: ${settings.workerModel}" else ""
-        Toast.makeText(this, "เริ่มแคปซูลลอย MiniSkydive แล้ว! โมเดล: $modeLabel$workerSuffix · ระบบควบคุม: $backendLabel", Toast.LENGTH_LONG).show()
+        val wakeSuffix = if (settings.wakeWordEnabled) " · คำปลุก: ${WakeWordMatcher.primaryWord(settings.wakeWords)}" else ""
+        Toast.makeText(this, "เริ่มแคปซูลลอย MiniSkydive แล้ว! โมเดล: $modeLabel$workerSuffix$wakeSuffix · ระบบควบคุม: $backendLabel", Toast.LENGTH_LONG).show()
     }
 
     private fun resetCompanionSession() {

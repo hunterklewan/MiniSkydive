@@ -24,6 +24,7 @@ import ai.miniskydive.app.brain.SkydiveMobileBrain
 import ai.miniskydive.app.brain.TapNode
 import ai.miniskydive.app.brain.TapTargetResolver
 import ai.miniskydive.app.brain.ThaiTranscriptNormalizer
+import ai.miniskydive.app.brain.WakeWordMatcher
 import ai.miniskydive.app.service.VoiceInputController
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -1098,5 +1099,60 @@ class SkydiveMobileBrainTest {
         assertNull(brain.onUserUtterance("รีเซ็", isPartial = true))
         assertEquals(0, brain.memory.size())
         brain.shutdown()
+    }
+
+    @Test
+    fun testWakeWordMatchingDefaultsAndCustomWords() {
+        assertEquals("ไอโบ", WakeWordMatcher.DEFAULT_WAKE_WORD)
+        assertEquals(listOf("ไอโบ"), WakeWordMatcher.parseWords(null))
+        assertEquals(listOf("ไอโบ"), WakeWordMatcher.parseWords("  ,  "))
+        assertEquals("ไอโบ, จาร์วิส", WakeWordMatcher.serializeWords("ไอโบ, จาร์วิส, ไอโบ"))
+        assertEquals("ไอโบ", WakeWordMatcher.primaryWord(""))
+        assertEquals(listOf("ไอโบ", "จาร์วิส", "โบ โบ", "ไอ้โม"), WakeWordMatcher.parseWords("ไอโบ,จาร์วิส\nโบ โบ;ไอ้โม"))
+        assertTrue(WakeWordMatcher.PRESET_WAKE_WORDS.contains("ไอโบ"))
+        assertTrue(WakeWordMatcher.PRESET_WAKE_WORDS.contains("จาร์วิส"))
+
+        val wakeOnly = WakeWordMatcher.match("ไอโบ", "ไอโบ")
+        assertNotNull(wakeOnly)
+        assertEquals("ไอโบ", wakeOnly!!.word)
+        assertEquals("", wakeOnly.command)
+
+        val wakeAndCommand = WakeWordMatcher.match("ไอ โบ เปิด facebook", "ไอโบ")
+        assertNotNull(wakeAndCommand)
+        assertEquals("เปิด facebook", wakeAndCommand!!.command)
+
+        // ASR occasionally spells "ไอโบ" as "ไอบอ"; built-in alias still wakes.
+        val alias = WakeWordMatcher.match("ไอบอ เปิดยูทูบ", "ไอโบ")
+        assertNotNull(alias)
+        assertEquals("เปิดยูทูบ", alias!!.command)
+
+        // Polite particles right after the wake word are stripped from the command.
+        assertEquals("เปิด facebook", WakeWordMatcher.match("ไอโบ ครับ เปิด facebook", "ไอโบ")!!.command)
+        assertEquals("เปิด facebook", WakeWordMatcher.match("ไอโบ นะครับ เปิด facebook", "ไอโบ")!!.command)
+        assertEquals("", WakeWordMatcher.match("ครับ ไอโบ", "ไอโบ")!!.command)
+
+        // Custom words and multi-word selection.
+        assertNull(WakeWordMatcher.match("จาร์วิส เปิดแอป", "ไอโบ"))
+        val jarvis = WakeWordMatcher.match("จาร์วิส เปิดแอป", "ไอโบ, จาร์วิส")
+        assertNotNull(jarvis)
+        assertEquals("จาร์วิส", jarvis!!.word)
+        assertEquals("เปิดแอป", jarvis.command)
+        val custom = WakeWordMatcher.match("ไอ้โม เลื่อนจอทุก 5 วินาที", "ไอ้โม")
+        assertNotNull(custom)
+        assertEquals("เลื่อนจอทุก 5 วินาที", custom!!.command)
+
+        assertNull(WakeWordMatcher.match("เปิด facebook เล่นเพลง", "ไอโบ"))
+
+        // While already awake only a leading wake word is stripped.
+        assertNull(WakeWordMatcher.matchLeading("เปิด facebook ไอโบ", "ไอโบ"))
+        val leading = WakeWordMatcher.matchLeading("ไอโบ เปิด facebook", "ไอโบ")
+        assertNotNull(leading)
+        assertEquals("เปิด facebook", leading!!.command)
+        assertEquals("", WakeWordMatcher.matchLeading("ไอโบ", "ไอโบ")!!.command)
+        // Defaults keep old behavior available through switch.
+        val defaults = AgentSettings()
+        assertTrue(defaults.wakeWordEnabled)
+        assertEquals("ไอโบ", WakeWordMatcher.primaryWord(defaults.wakeWords))
+        assertEquals(25, defaults.wakeFollowUpSec)
     }
 }

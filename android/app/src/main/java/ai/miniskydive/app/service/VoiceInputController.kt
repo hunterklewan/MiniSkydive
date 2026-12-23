@@ -36,6 +36,7 @@ class VoiceInputController(
     private val onSpeechStart: () -> Unit,
     private val onTranscript: (text: String, isPartial: Boolean) -> Unit,
     private val onStatusError: (String) -> Unit,
+    private val isWakeStandby: () -> Boolean = { false },
 ) {
     private val appContext = context.applicationContext
     private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -48,16 +49,24 @@ class VoiceInputController(
 
     fun isListening(): Boolean = listeningEnabled.get() && captureJob?.isActive == true
 
+    private fun prepareSpeechEngine(cfg: AgentSettings) {
+        // Wake-word standby always decodes locally with the embedded Thai model so ambient speech
+        // never spends Gemini/worker quota or needs the network.
+        val needLocalThai = cfg.wakeWordEnabled || cfg.asrMode == "local_th" || cfg.asrMode == "local"
+        if (needLocalThai) {
+            localSpeech.ensureInitialized(useThai = true)
+        } else {
+            localSpeech.ensureVadInitialized()
+        }
+        if (cfg.asrMode == "sensevoice") localSpeech.ensureInitialized(useThai = false)
+    }
+
     fun prewarmAsync() {
         scope.launch {
             try {
                 val cfg = settingsProvider()
-                when (cfg.asrMode) {
-                    "local_th", "local" -> localSpeech.ensureInitialized(useThai = true)
-                    "sensevoice" -> localSpeech.ensureInitialized(useThai = false)
-                    else -> localSpeech.ensureVadInitialized()
-                }
-                AppLog.log("ASR", "offline speech prewarm ok mode=${cfg.asrMode}")
+                prepareSpeechEngine(cfg)
+                AppLog.log("ASR", "offline speech prewarm ok mode=${cfg.asrMode} wake=${cfg.wakeWordEnabled}")
             } catch (e: Throwable) {
                 AppLog.log("ASR", "prewarm failed: ${e.message ?: e.javaClass.simpleName}")
                 onStatusError("โหลดโมเดลเสียงออฟไลน์ไม่สำเร็จ: ${e.message ?: "unknown"}")
@@ -76,11 +85,7 @@ class VoiceInputController(
         captureJob = sessionScope.launch {
             try {
                 val cfg = settingsProvider()
-                when (cfg.asrMode) {
-                    "local_th", "local" -> localSpeech.ensureInitialized(useThai = true)
-                    "sensevoice" -> localSpeech.ensureInitialized(useThai = false)
-                    else -> localSpeech.ensureVadInitialized()
-                }
+                prepareSpeechEngine(cfg)
                 localSpeech.resetVad()
             } catch (e: Throwable) {
                 AppLog.log("ASR", "speech init failed: ${e.message ?: e.javaClass.simpleName}")
@@ -262,7 +267,12 @@ class VoiceInputController(
             if (!listeningEnabled.get()) return@launch
             val cfg = settingsProvider()
             try {
-                val text = when {
+                val wakeStandby = isWakeStandby()
+                val modeLabel = if (wakeStandby) "wake-local" else cfg.asrMode
+                val text = if (wakeStandby) {
+                    // Standby wake gate: local Typhoon Thai decode only (zero network tokens).
+                    localSpeech.decodeFloatSamples(samples, sampleRate, useThai = true)
+                } else when {
                     cfg.asrMode == "gemini" || (cfg.asrMode == "remote" && cfg.asrEndpoint.isNotBlank()) -> {
                         val pcm = floatsToPcm16Le(samples)
                         transport.transcribeWav(cfg, pcm, sampleRate)
@@ -273,7 +283,7 @@ class VoiceInputController(
                 if (!listeningEnabled.get() || !isActive) return@launch
                 val cleaned = text.trim()
                 val audioMs = samples.size * 1000L / sampleRate.coerceAtLeast(1)
-                AppLog.log("ASR", "mode=${cfg.asrMode} audio=${audioMs}ms -> ${cleaned.take(120)}")
+                AppLog.log("ASR", "mode=$modeLabel audio=${audioMs}ms -> ${cleaned.take(120)}")
                 if (cleaned.isNotEmpty() && !isVoiceFiller(cleaned)) {
                     onTranscript(cleaned, false)
                 }
