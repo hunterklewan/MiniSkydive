@@ -92,6 +92,27 @@ class SkydiveMobileBrain(
         }
     }
 
+    /**
+     * Full conversation/session reset: cancels in-flight work, drops all remembered turns and
+     * archived summaries, and keeps listening in the current live state. Used by voice/text
+     * "รีเซ็ต" commands and the Reset button in settings.
+     */
+    fun resetConversation(reason: String = "user_reset") {
+        runGeneration.incrementAndGet()
+        earlyLaunchedIntent = null
+        transport.cancelActiveCall()
+        activeJob?.cancel(CancellationException("Reset: $reason"))
+        activeJob = null
+        memory.clear()
+        AppLog.log("Brain", "resetConversation reason=$reason")
+        if (!isShutdown.get()) {
+            bridge.onStateChanged(
+                if (liveListening.get()) BrainState.LISTENING else BrainState.IDLE,
+                "รีเซ็ตแล้ว"
+            )
+        }
+    }
+
     fun onVoiceSpeechDetected() {
         if (isRunning()) {
             // Immediate barge-in when user starts speaking a new command or "停下"
@@ -104,7 +125,15 @@ class SkydiveMobileBrain(
         val text = rawText.trim()
         if (text.isEmpty()) return null
 
-        // 0. Instant local zero-LLM exit phrase (e.g. "退出", "关闭悬浮窗")
+        // 0. Instant local zero-LLM reset phrase (e.g. "รีเซ็ต", "reset", "ล้างความจำ")
+        if (ActionParser.looksLikeReset(text) && isPartial) return null
+        if (ActionParser.matchInstantReset(text)) {
+            resetConversation("voice_reset")
+            bridge.onAssistantSay("รีเซ็ตความจำและเริ่มเซสชันใหม่แล้ว")
+            return null
+        }
+
+        // 0b. Instant local zero-LLM exit phrase (e.g. "退出", "关闭悬浮窗")
         if (ActionParser.matchInstantExit(text)) {
             interrupt(reason = "voice_exit", silent = true)
             bridge.onExitRequested()

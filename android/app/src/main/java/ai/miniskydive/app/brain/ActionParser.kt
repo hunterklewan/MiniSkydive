@@ -45,6 +45,17 @@ object ActionParser {
         "清除画笔", "擦掉", "清除墨迹", "清屏", "把画擦掉", "clear ink", "clear screen", "erase ink",
         "ล้างภาพวาด", "ล้างหน้าจอ", "ลบภาพวาด", "ล้างจอ", "ลบภาพ"
     )
+    private val RESET_PHRASES = setOf(
+        "重置", "清除记忆", "清除对话", "新的对话", "重新开始",
+        "reset", "resetmemory", "resetall", "resetconversation", "resetsession",
+        "clearmemory", "clearhistory", "clearchat", "startover", "newsession",
+        "รีเซ็ต", "รีเซ็ตระบบ", "รีเซ็ตความจำ", "รีเซ็ตทั้งหมด", "รีเซ็ตการสนทนา", "รีเซ็ตเซสชัน",
+        "ล้างความจำ", "ล้างประวัติ", "ล้างประวัติการสนทนา", "ล้างแชท", "เริ่มใหม่", "เริ่มเซสชันใหม่", "เริ่มการสนทนาใหม่"
+    )
+    private val RESET_PARTIAL_PREFIXES = listOf(
+        "รีเซ็ต", "ล้างความจำ", "ล้างประวัติ", "ล้างแชท", "เริ่มเซสชันใหม่", "เริ่มการสนทนาใหม่", "เริ่มใหม่",
+        "reset", "clearmemory", "clearhistory", "clearchat", "newsession", "startover"
+    )
     private val CODE_FENCE_RE = Regex("^```.*$")
     private val LEADING_BULLET_RE = Regex("^(?:[-*•]|\\d+[.)])\\s+")
 
@@ -58,6 +69,22 @@ object ActionParser {
         val norm = utterance.trim().lowercase()
             .replace(Regex("[\\s。，！？,.!?…~～、]+"), "")
         return norm in EXIT_PHRASES
+    }
+
+    private fun normalizeLocalPhrase(utterance: String): String =
+        utterance.trim().lowercase().replace(Regex("[\\s。，！？,.!?…~～、]+"), "")
+
+    fun matchInstantReset(utterance: String): Boolean =
+        normalizeLocalPhrase(utterance) in RESET_PHRASES
+
+    /** True while an utterance is still being recognized as a reset phrase (used to suppress early partial launches). */
+    fun looksLikeReset(utterance: String): Boolean {
+        val norm = normalizeLocalPhrase(utterance)
+        if (norm.isEmpty()) return false
+        if (norm in RESET_PHRASES) return true
+        return RESET_PARTIAL_PREFIXES.any { prefix ->
+            norm.length >= 4 && (prefix.startsWith(norm) || norm.startsWith(prefix))
+        }
     }
 
     fun matchInstantClear(utterance: String): ActionCommand? {

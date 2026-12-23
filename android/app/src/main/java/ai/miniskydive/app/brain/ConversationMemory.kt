@@ -85,6 +85,9 @@ class ConversationMemory(
     }
 
     @Synchronized
+    fun size(): Int = turns.size
+
+    @Synchronized
     fun appendUser(text: String, frame: ScreenSnapshot? = null) {
         turns.add(Turn(role = "user", text = text, frame = frame))
         compactIfNeeded()

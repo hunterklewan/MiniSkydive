@@ -160,7 +160,10 @@ class GeminiLiveVoiceClient(
             ready = s.readyFuture
         }
         val rotatedErr = IOException("Gemini Live voice session rotated")
-        if (oldTurn != null && !oldTurn.future.isDone) oldTurn.future.completeExceptionally(rotatedErr)
+        val pendingOldTurn = oldTurn
+        if (pendingOldTurn != null && !pendingOldTurn.future.isDone) {
+            pendingOldTurn.future.completeExceptionally(rotatedErr)
+        }
         toClose?.let {
             it.closed.set(true)
             it.readyFuture.completeExceptionally(rotatedErr)

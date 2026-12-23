@@ -1055,4 +1055,48 @@ class SkydiveMobileBrainTest {
         assertTrue(GeminiLiveVoiceClient.extractAudioChunks(textOnly).isEmpty())
         assertEquals("hello world", GeminiLiveVoiceClient.extractModelText(textOnly))
     }
+
+    @Test
+    fun testInstantResetPhrasesAndMemoryClear() {
+        assertTrue(ActionParser.matchInstantReset("รีเซ็ต"))
+        assertTrue(ActionParser.matchInstantReset("รีเซ็ตความจำ"))
+        assertTrue(ActionParser.matchInstantReset("ล้างความจำ"))
+        assertTrue(ActionParser.matchInstantReset("Reset memory"))
+        assertTrue(ActionParser.matchInstantReset("clear chat!"))
+        assertFalse(ActionParser.matchInstantReset("รีเซ็ตระบบเสียง"))
+        assertTrue(ActionParser.looksLikeReset("รีเซ็ต"))
+        assertTrue(ActionParser.looksLikeReset("reset"))
+        assertFalse(ActionParser.looksLikeReset("เปิด facebook"))
+
+        val spoken = mutableListOf<String>()
+        val fakeBridge = object : ExecutorBridge {
+            override suspend fun captureScreen(): ScreenSnapshot? = null
+            override suspend fun executeAction(cmd: ActionCommand, snapshot: ScreenSnapshot?): Boolean = true
+            override fun onOverlayCommand(cmd: ActionCommand, snapshot: ScreenSnapshot?) {}
+            override fun onAssistantSay(text: String) { spoken.add(text) }
+            override fun onStateChanged(state: BrainState, detail: String) {}
+        }
+        val fakeTransport = object : LlmTransport {
+            override fun streamFastAction(settings: AgentSettings, messages: JSONArray, onTokenChunk: (String) -> Unit) = ""
+            override fun reflectLowThinking(settings: AgentSettings, messages: JSONArray) =
+                ReflectionDecision(false, false, "")
+            override fun transcribeWav(settings: AgentSettings, pcm16le: ByteArray, sampleRate: Int) = ""
+            override fun cancelActiveCall() {}
+        }
+        val brain = SkydiveMobileBrain(
+            bridge = fakeBridge,
+            settingsProvider = { AgentSettings() },
+            transport = fakeTransport,
+        )
+        brain.memory.appendUser("hello")
+        brain.memory.appendAssistant("hi")
+        assertEquals(2, brain.memory.size())
+        assertNull(brain.onUserUtterance("รีเซ็ต"))
+        assertEquals(0, brain.memory.size())
+        assertTrue(spoken.any { it.contains("รีเซ็ต") })
+        // Partial reset phrases must be consumed without calling the LLM.
+        assertNull(brain.onUserUtterance("รีเซ็", isPartial = true))
+        assertEquals(0, brain.memory.size())
+        brain.shutdown()
+    }
 }

@@ -151,7 +151,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                         // A finished user utterance interrupts any assistant voice output.
                         stopVoiceOutput()
                     }
-                    if (handleRoutineUtterance(text, isPartial)) return@post
+                    if (handleLocalUtterance(text, isPartial)) return@post
                     showFloatingBubble("เสียง: $text", autoHideMs = 4500L)
                     brain.onUserUtterance(text, isPartial = isPartial)
                 }
@@ -202,6 +202,10 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                 stopVoiceOutput()
                 stopRoutine(announce = true, clearStore = true)
                 brain.interrupt("notification_stop")
+            }
+            ACTION_RESET_SESSION -> {
+                closeInputDrawer()
+                performFullReset("notification_or_intent", announce = true)
             }
         }
         return START_NOT_STICKY
@@ -256,9 +260,13 @@ class FloatingCompanionService : Service(), ExecutorBridge {
     private fun isScreenInteractive(): Boolean =
         (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
 
-    private fun handleRoutineUtterance(text: String, isPartial: Boolean): Boolean {
+    private fun handleLocalUtterance(text: String, isPartial: Boolean): Boolean {
         if (isPartial) {
-            return RoutineParser.looksLikeRoutine(text)
+            return ActionParser.looksLikeReset(text) || RoutineParser.looksLikeRoutine(text)
+        }
+        if (ActionParser.matchInstantReset(text)) {
+            performFullReset("voice", announce = true)
+            return true
         }
         val stopRequested = RoutineParser.isStopCommand(text)
         if (stopRequested) {
@@ -285,6 +293,19 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             stopRoutine(announce = false, clearStore = true)
         }
         return false
+    }
+
+    private fun performFullReset(source: String, announce: Boolean) {
+        stopVoiceOutput()
+        stopRoutine(announce = false, clearStore = true)
+        brain.resetConversation(source)
+        voiceController.resetVad()
+        liveVoiceClient?.cancelActive()
+        AppLog.log("Reset", "full reset source=$source")
+        if (announce) {
+            showFloatingBubble("รีเซ็ตความจำ หยุดงาน และเริ่มเซสชันใหม่แล้ว", autoHideMs = 5000L)
+            speakWithTts("รีเซ็ตระบบเรียบร้อยแล้ว")
+        }
     }
 
     private fun startRoutine(spec: RoutineSpec, announce: Boolean, persist: Boolean = true) {
@@ -367,6 +388,12 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             Intent(this, FloatingCompanionService::class.java).setAction(ACTION_STOP_SERVICE),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val resetIntent = PendingIntent.getService(
+            this,
+            4,
+            Intent(this, FloatingCompanionService::class.java).setAction(ACTION_RESET_SESSION),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val routine = activeRoutineLabel
         val text = if (routine != null) "Routine: $routine · ทำงานอัตโนมัติ (0 โทเค็น)" else "แคปซูลลอยทำงานอยู่ · แตะเพื่อหยุดหรือออกได้ทุกเมื่อ"
         return Notification.Builder(this, CHANNEL_ID)
@@ -375,6 +402,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
             .setContentText(text)
             .setContentIntent(openIntent)
             .addAction(Notification.Action.Builder(null, "หยุดทำงาน", interruptIntent).build())
+            .addAction(Notification.Action.Builder(null, "รีเซ็ตความจำ", resetIntent).build())
             .addAction(Notification.Action.Builder(null, "ออกจากหน้าต่างลอย", stopIntent).build())
             .setOngoing(true)
             .build()
@@ -579,7 +607,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
                 input.setText("")
                 closeInputDrawer()
                 stopVoiceOutput()
-                if (!handleRoutineUtterance(txt, isPartial = false)) {
+                if (!handleLocalUtterance(txt, isPartial = false)) {
                     brain.onUserUtterance(txt, isPartial = false)
                 }
             }
@@ -998,6 +1026,7 @@ class FloatingCompanionService : Service(), ExecutorBridge {
         private const val NOTIF_ID = 8790
         const val ACTION_STOP_SERVICE = "ai.miniskydive.app.STOP_COMPANION"
         const val ACTION_INTERRUPT_TASK = "ai.miniskydive.app.INTERRUPT_TASK"
+        const val ACTION_RESET_SESSION = "ai.miniskydive.app.RESET_SESSION"
         private val TAP_REFINE_VERBS = setOf("click", "double_click", "right_click", "tap_text")
 
         @Volatile

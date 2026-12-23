@@ -294,6 +294,13 @@ class VoiceInputController(
         sessionJob = null
     }
 
+    /** Clears buffered VAD speech state without stopping the microphone/listening loop. */
+    fun resetVad() {
+        scope.launch {
+            runCatching { localSpeech.resetVad() }
+        }
+    }
+
     fun release() {
         stop()
         scope.cancel()

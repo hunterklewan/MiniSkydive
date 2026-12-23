@@ -446,6 +446,19 @@ class MainActivity : AppCompatActivity() {
         root.addView(stopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(10)
         })
+        val resetBtn = primaryButton("รีเซ็ตความจำ / เริ่มเซสชันใหม่", "#1E293B", "#7C3AED") {
+            resetCompanionSession()
+        }
+        root.addView(resetBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        })
+        val resetHint = TextView(this).apply {
+            text = "ล้างความจำสนทนา (50k tokens) หยุดงาน/Routine/เสียงที่กำลังเล่น แล้วเริ่มเซสชันใหม่ทันที โดยไม่ล้างการตั้งค่า — พูดว่า \"รีเซ็ต\" หรือ \"ล้างความจำ\" ก็ได้"
+            setTextColor(Color.parseColor("#64748B"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(0, dp(4), 0, 0)
+        }
+        root.addView(resetHint)
 
         val logCard = sectionCard("บันทึกการทำงานล่าสุด (Log)")
         logTextView = TextView(this).apply {
@@ -625,6 +638,25 @@ class MainActivity : AppCompatActivity() {
         val backendLabel = if (shizukuReady) "Shizuku" else "Accessibility"
         val workerSuffix = if (settings.llmMode == "gemini_live") " · Worker: ${settings.workerModel}" else ""
         Toast.makeText(this, "เริ่มแคปซูลลอย MiniSkydive แล้ว! โมเดล: $modeLabel$workerSuffix · ระบบควบคุม: $backendLabel", Toast.LENGTH_LONG).show()
+    }
+
+    private fun resetCompanionSession() {
+        if (FloatingCompanionService.isRunningService) {
+            try {
+                startService(Intent(this, FloatingCompanionService::class.java)
+                    .setAction(FloatingCompanionService.ACTION_RESET_SESSION))
+                AppLog.log("UI", "reset session requested")
+                Toast.makeText(this, "รีเซ็ตความจำ หยุดงาน และเริ่มเซสชันใหม่แล้ว", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                AppLog.log("UI", "reset request failed: ${e.message}")
+                Toast.makeText(this, "ส่งคำสั่งรีเซ็ตไม่สำเร็จ: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            AppLog.log("UI", "reset session (service not running)")
+            Toast.makeText(this, "ยังไม่ได้เริ่มผู้ช่วย — ความจำว่างอยู่แล้ว", Toast.LENGTH_SHORT).show()
+        }
+        refreshPermissionBadges()
+        refreshLogView()
     }
 
     private fun stopCompanionService() {

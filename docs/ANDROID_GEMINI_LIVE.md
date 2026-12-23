@@ -55,6 +55,7 @@ GitHub Actions workflow `.github/workflows/android-gemini-build.yml` stages the 
 - **Transcript & fallback**: `serverContent.outputTranscription.text` is collected as the spoken transcript (bubble updates to it after playback) and `modelTurn.parts[].text` is used as a fallback. If the Live voice reply fails before any audio is played, returns no audio, or the setting is off / API key missing / OpenAI mode, the app automatically falls back to Android `TextToSpeech` (Thai) with the original `say` text. If audio already started playing, a later error is logged without repeating speech.
 - **Setting**: Gemini mode now shows a checkbox **เสียงตอบจาก Gemini Live (เสียงธรรมชาติผ่าน AudioTrack)** (default on, saved as `live_voice_reply` in `miniskydive_prefs`); turn it off to always use TTS.
 - **Diagnostics**: request/played/fallback/audio-drain/error lines are logged under `VoiceLive` in the log card.
+- **Full reset (voice/text/UI/notification)**: say/type `รีเซ็ต`, `รีเซ็ตความจำ`, `ล้างความจำ`, `reset`, or `clear memory` — or tap the new **รีเซ็ตความจำ / เริ่มเซสชันใหม่** button, the notification action **รีเซ็ตความจำ**. It cancels the running task, stops any routine and assistant voice playback, clears the 50k conversation memory + archive, resets the VAD buffer, closes the Live voice session, keeps listening, speaks confirmation via TTS, and does not erase settings. Partial reset phrases are consumed locally (no LLM call).
 - Release `0.2.7-gemini-live` (versionCode 9).
 
 ## 0.2.6 changes (Phase 3a — embedded offline Thai ASR)
