@@ -81,7 +81,7 @@ object WakeWordMatcher {
         val chars = word.filter { !it.isWhitespace() }
         if (chars.isEmpty()) return "(?!x)x"
         // Allow ASR to insert/remove spaces between syllables ("ไอ โบ" matches "ไอโบ").
-        return chars.joinToString("\\s*") { Regex.escape(it.toString()) }
+        return chars.map { Regex.escape(it.toString()) }.joinToString("\\s*")
     }
 
     private fun stripPolite(command: String): String {
